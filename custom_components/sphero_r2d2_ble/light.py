@@ -77,19 +77,38 @@ class R2D2LedLight(R2D2Entity, LightEntity):
         self._attr_unique_id = f"{self.api.address}_{key}"
         self._data_key = data_key
         self._setter = setter
+        # Hue to restore when turned on without a colour: white rather than black.
+        self._last_rgb: tuple[int, int, int] = (255, 255, 255)
+
+    @property
+    def _output(self) -> tuple[int, int, int]:
+        """Colour actually sent to the droid (hue already scaled by brightness)."""
+        color = self.coordinator.data.get(self._data_key) or (0, 0, 0)
+        return tuple(int(c) for c in color)
+
+    @property
+    def brightness(self) -> int | None:
+        output = self._output
+        return max(output) if any(output) else None
 
     @property
     def rgb_color(self) -> tuple[int, int, int]:
-        color = self.coordinator.data.get(self._data_key) or (0, 0, 0)
-        return tuple(color)
+        """Full-brightness hue, as Home Assistant expects alongside brightness."""
+        output = self._output
+        peak = max(output)
+        if peak:
+            return tuple(round(c * 255 / peak) for c in output)
+        return self._last_rgb
 
     @property
     def is_on(self) -> bool:
-        return any(self.rgb_color)
+        return any(self._output)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         rgb = kwargs.get(ATTR_RGB_COLOR, self.rgb_color)
-        color = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
+        self._last_rgb = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
+        brightness = int(kwargs.get(ATTR_BRIGHTNESS, self.brightness or 255))
+        color = tuple(round(c * brightness / 255) for c in self._last_rgb)
         await self._setter(color)
         self.coordinator.async_update_local_state(
             **{
