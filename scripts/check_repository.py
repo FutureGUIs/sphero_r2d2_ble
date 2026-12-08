@@ -27,6 +27,9 @@ def main():
     check(manifest["codeowners"] == ["@FutureGUIs"], "Expected the repository owner as codeowner")
     check(list(manifest) == ["domain", "name"] + sorted(set(manifest) - {"domain", "name"}),
           "Manifest order must be domain, name, then alphabetical")
+    categories = manifest.get("categories", [])
+    check(1 <= len(categories) <= 3 and len(set(categories)) == len(categories),
+          "Manifest needs one to three distinct categories for the Marketplace")
     check(f"## {manifest['version']}" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
           "Release version must have a changelog entry")
     hacs = json.loads((ROOT / "hacs.json").read_text(encoding="utf-8"))

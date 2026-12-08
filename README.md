@@ -25,7 +25,16 @@ and its `r2d2_ha_tiny.ino` sketch. Thanks to
 
 ## Install
 
-HACS:
+Marketplace (Home Assistant 2026.11 and later):
+
+1. Go to **Settings > Marketplace**
+2. Search for **Sphero R2-D2 BLE** and install it. Until it appears in the catalog,
+   add `https://github.com/FutureGUIs/sphero_r2d2_ble` as a custom repository of
+   type `Integration` first.
+3. Add the integration from **Settings > Devices & services**. Restart Home Assistant
+   if the Marketplace asks you to.
+
+HACS (Home Assistant 2026.10 and older):
 
 1. Add this repository to HACS as a custom repository of type `Integration`
 2. Install **Sphero R2-D2 BLE**
@@ -125,5 +134,5 @@ integration with your real droid and Bluetooth adapter/proxy before committing:
 
 Run `python scripts/check_repository.py` for offline metadata/syntax checks. The
 Validate workflow runs these checks, the regression suite, and the official HACS
-and Hassfest actions. See [the HACS submission checklist](docs/HACS_SUBMISSION.md)
-before publishing a release or requesting inclusion in the HACS default list.
+and Hassfest actions. See [the Marketplace submission checklist](docs/MARKETPLACE_SUBMISSION.md)
+before publishing a release or requesting inclusion in the Marketplace catalog.

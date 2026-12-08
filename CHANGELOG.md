@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2
+
+- Prepare for the Home Assistant Marketplace catalog: declare the
+  `media_entertainment` integration category, document Marketplace installation,
+  and update the submission checklist.
+
 ## 0.3.1
 
 - Front and Back LEDs now honour brightness: the colour and brightness are
