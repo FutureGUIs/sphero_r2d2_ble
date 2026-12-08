@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+- Front and Back LEDs now honour brightness: the colour and brightness are
+  controlled separately in Home Assistant. Thanks @fickledestiny (#2).
+- Turning on an LED with no colour set now uses white instead of staying dark.
+- The chosen colour no longer drifts after dimming, and the lowest brightness
+  stays visible. Setting the colour to black turns the LED off.
+- Add hardware-free tests for the RGB LED lights.
+
 ## 0.3.0
 
 - Load entities while the droid is powered off or unreachable. Attempt the initial
