@@ -18,6 +18,32 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .entity import R2D2Entity
 from .models import RuntimeData
 
+RGB = tuple[int, int, int]
+WHITE: RGB = (255, 255, 255)
+
+
+def _normalize(rgb: RGB) -> RGB:
+    """Scale a colour so its brightest channel is 255 (black becomes white)."""
+    peak = max(rgb)
+    if not peak:
+        return WHITE
+    r, g, b = (round(c * 255 / peak) for c in rgb)
+    return (r, g, b)
+
+
+def _scale(hue: RGB, brightness: int) -> RGB:
+    """Dim a hue so its brightest channel equals ``brightness`` (0-255).
+
+    Scaling against the peak channel keeps any non-zero brightness visible:
+    the peak channel is never rounded down to 0.
+    """
+    brightness = max(0, min(255, int(brightness)))
+    peak = max(hue)
+    if not peak or not brightness:
+        return (0, 0, 0)
+    r, g, b = (round(c * brightness / peak) for c in hue)
+    return (r, g, b)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -77,14 +103,14 @@ class R2D2LedLight(R2D2Entity, LightEntity):
         self._attr_unique_id = f"{self.api.address}_{key}"
         self._data_key = data_key
         self._setter = setter
-        # Hue to restore when turned on without a colour: white rather than black.
-        self._last_rgb: tuple[int, int, int] = (255, 255, 255)
+        # Full-brightness hue chosen in Home Assistant; white until one is set.
+        self._hue: RGB = WHITE
 
     @property
-    def _output(self) -> tuple[int, int, int]:
+    def _output(self) -> RGB:
         """Colour actually sent to the droid (hue already scaled by brightness)."""
-        color = self.coordinator.data.get(self._data_key) or (0, 0, 0)
-        return tuple(int(c) for c in color)
+        r, g, b = self.coordinator.data.get(self._data_key) or (0, 0, 0)
+        return (int(r), int(g), int(b))
 
     @property
     def brightness(self) -> int | None:
@@ -92,23 +118,30 @@ class R2D2LedLight(R2D2Entity, LightEntity):
         return max(output) if any(output) else None
 
     @property
-    def rgb_color(self) -> tuple[int, int, int]:
+    def rgb_color(self) -> RGB:
         """Full-brightness hue, as Home Assistant expects alongside brightness."""
         output = self._output
-        peak = max(output)
-        if peak:
-            return tuple(round(c * 255 / peak) for c in output)
-        return self._last_rgb
+        if not any(output) or _scale(self._hue, max(output)) == output:
+            # Report the chosen hue rather than re-deriving it from the rounded
+            # output, which drifts at low brightness.
+            return self._hue
+        return _normalize(output)
 
     @property
     def is_on(self) -> bool:
         return any(self._output)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        rgb = kwargs.get(ATTR_RGB_COLOR, self.rgb_color)
-        self._last_rgb = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
+        if ATTR_RGB_COLOR in kwargs:
+            r, g, b = (int(c) for c in kwargs[ATTR_RGB_COLOR])
+            if not any((r, g, b)):
+                await self.async_turn_off()
+                return
+            self._hue = _normalize((r, g, b))
+        else:
+            self._hue = self.rgb_color
         brightness = int(kwargs.get(ATTR_BRIGHTNESS, self.brightness or 255))
-        color = tuple(round(c * brightness / 255) for c in self._last_rgb)
+        color = _scale(self._hue, brightness)
         await self._setter(color)
         self.coordinator.async_update_local_state(
             **{
