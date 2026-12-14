@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.4.0
+
+Licensing:
+
+- Rewrite the BLE layer from Sphero's published API v2 specification and the
+  MIT-licensed spherov2.py. Packet framing moves to a new `protocol.py`;
+  `api.py` and `const.py` are new, and `const.py` names the source of every
+  protocol value. Code derived from `r2d2_ha_tiny.ino` is no longer used.
+  `THIRD_PARTY_NOTICES.md` and the README are updated to match.
+
+Fixes:
+
+- `play_animation` and `set_stance` targeted with `entity_id` now work: the
+  config entry is looked up in the entity registry instead of a state
+  attribute that no entity sets.
+- Service and entity actions report failures as Home Assistant errors with
+  translated messages instead of unexpected exceptions.
+- Bluetooth discovery now asks for confirmation instead of adding the droid
+  immediately, and no longer matches other Sphero toys by service UUID.
+- Manual setup validates the Bluetooth address.
+- Command sequence numbers now use the full 0-254 range from the specification.
+- The `play_animation` range is now 0-55 everywhere (the service schema
+  allowed 56).
+
+Changes:
+
+- Animation select options use the spherov2.py names. Some names changed (for
+  example ID 9 is now "Emote Attention"), and IDs without a documented name
+  (20, 23, 28-30) are no longer listed in the select. They can still be played
+  with the `play_animation` service. Automations that call `select.select_option`
+  on the Animation entity with an old name need updating.
+- Entities use translation keys; entity IDs are unchanged.
+- Services have names and descriptions; Head Rotation uses the `°` unit.
+- Runtime data lives only in `entry.runtime_data`; the coordinator is bound to
+  its config entry.
+
 ## 0.3.2
 
 - Prepare for the Home Assistant Marketplace catalog: declare the

@@ -55,28 +55,24 @@ async def async_setup_entry(
         [
             R2D2LedLight(
                 runtime,
-                name="Front LED",
                 key="front_led",
                 data_key="front_led",
                 setter=runtime.api.async_set_front_led,
             ),
             R2D2LedLight(
                 runtime,
-                name="Back LED",
                 key="back_led",
                 data_key="back_led",
                 setter=runtime.api.async_set_back_led,
             ),
             R2D2MonoLight(
                 runtime,
-                name="Logic Displays",
                 key="logic_displays",
                 data_key="logic_displays",
                 setter=runtime.api.async_set_logic_displays,
             ),
             R2D2MonoLight(
                 runtime,
-                name="Holo Projector",
                 key="holo_projector",
                 data_key="holo_projector",
                 setter=runtime.api.async_set_holo_projector,
@@ -93,14 +89,11 @@ class R2D2LedLight(R2D2Entity, LightEntity):
         self,
         runtime_data: RuntimeData,
         *,
-        name: str,
         key: str,
         data_key: str,
         setter: Callable[[tuple[int, int, int]], Awaitable[None]],
     ) -> None:
-        super().__init__(runtime_data)
-        self._attr_name = name
-        self._attr_unique_id = f"{self.api.address}_{key}"
+        super().__init__(runtime_data, key)
         self._data_key = data_key
         self._setter = setter
         # Full-brightness hue chosen in Home Assistant; white until one is set.
@@ -142,7 +135,7 @@ class R2D2LedLight(R2D2Entity, LightEntity):
             self._hue = self.rgb_color
         brightness = int(kwargs.get(ATTR_BRIGHTNESS, self.brightness or 255))
         color = _scale(self._hue, brightness)
-        await self._setter(color)
+        await self._async_command(self._setter, color)
         self.coordinator.async_update_local_state(
             **{
                 self._data_key: color,
@@ -153,7 +146,7 @@ class R2D2LedLight(R2D2Entity, LightEntity):
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._setter((0, 0, 0))
+        await self._async_command(self._setter, (0, 0, 0))
         self.coordinator.async_update_local_state(
             **{
                 self._data_key: (0, 0, 0),
@@ -172,14 +165,11 @@ class R2D2MonoLight(R2D2Entity, LightEntity):
         self,
         runtime_data: RuntimeData,
         *,
-        name: str,
         key: str,
         data_key: str,
         setter: Callable[[int], Awaitable[None]],
     ) -> None:
-        super().__init__(runtime_data)
-        self._attr_name = name
-        self._attr_unique_id = f"{self.api.address}_{key}"
+        super().__init__(runtime_data, key)
         self._data_key = data_key
         self._setter = setter
 
@@ -193,7 +183,7 @@ class R2D2MonoLight(R2D2Entity, LightEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         brightness = int(kwargs.get(ATTR_BRIGHTNESS, self.brightness or 255))
-        await self._setter(brightness)
+        await self._async_command(self._setter, brightness)
         self.coordinator.async_update_local_state(
             **{
                 self._data_key: brightness,
@@ -204,7 +194,7 @@ class R2D2MonoLight(R2D2Entity, LightEntity):
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._setter(0)
+        await self._async_command(self._setter, 0)
         self.coordinator.async_update_local_state(
             **{
                 self._data_key: 0,

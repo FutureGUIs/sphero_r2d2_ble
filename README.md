@@ -4,10 +4,10 @@ Control a Sphero R2-D2 through Home Assistant's Bluetooth adapters and ESPHome
 Bluetooth proxies, without dedicated R2-D2 bridge firmware. Requires Home
 Assistant 2026.3.0 or later and a Bluetooth adapter/proxy that supports connections.
 
-The original BLE command logic comes from
-[HA-Control-Sphero-R2D2](https://github.com/h311m4n000/HA-Control-Sphero-R2D2)
-and its `r2d2_ha_tiny.ino` sketch. Thanks to
-[h311m4n000](https://github.com/h311m4n000) for that work.
+The BLE protocol layer is implemented from Sphero's published API v2
+specification, with R2-D2 command and enum values taken from the MIT-licensed
+[spherov2.py](https://github.com/artificial-intelligence-class/spherov2.py)
+library. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Included features
 
@@ -54,8 +54,11 @@ Manual:
 
 ## Notes
 
-- The command packet builder, UUIDs, auth string, wake/sleep/animation/stance commands, and battery read are translated from the referenced `.ino` sketch.
-- Animation names map to the known ID list used by the toy.
+- Packet framing (`protocol.py`) follows Sphero's API v2 specification. UUIDs,
+  device/command IDs, LED indices, stances and animation IDs are documented in
+  `const.py` with their sources.
+- Animation names follow the spherov2.py R2-D2 animation list. The
+  `play_animation` service accepts any ID from 0 to 55.
 - The toy must be reachable by a Home Assistant Bluetooth adapter or ESPHome Bluetooth proxy.
 
 ## Connection status and sleep
@@ -128,7 +131,7 @@ integration with your real droid and Bluetooth adapter/proxy before committing:
    `state_source: notification`; Connected can stay on if BLE remains connected.
    Press Wake and check that Asleep turns off immediately. If no sleep event is
    received, enable debug logging for `custom_components.sphero_r2d2_ble` and
-   inspect the `R2-D2 power notification` messages.
+   look for `droid reports it went to sleep` messages.
 
 ## Maintaining and publishing
 

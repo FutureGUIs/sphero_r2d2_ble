@@ -13,10 +13,11 @@ from .const import UPDATE_INTERVAL
 class R2D2Coordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Coordinate periodic status updates."""
 
-    def __init__(self, hass, logger, api: R2D2Api) -> None:
+    def __init__(self, hass, logger, api: R2D2Api, config_entry=None) -> None:
         super().__init__(
             hass,
             logger,
+            config_entry=config_entry,
             name=f"{api.name} status",
             update_interval=UPDATE_INTERVAL,
         )

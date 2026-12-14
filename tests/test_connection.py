@@ -63,6 +63,26 @@ class FakeClient:
         self.drop()
 
 
+class FakeConfigEntryBase:
+    def __class_getitem__(cls, item):
+        return cls
+
+
+class FakeConfigEntryState:
+    LOADED = "loaded"
+    NOT_LOADED = "not_loaded"
+
+
+class FakeHomeAssistantError(Exception):
+    pass
+
+
+class FakeServiceValidationError(FakeHomeAssistantError):
+    def __init__(self, *args, translation_key=None, **kwargs):
+        super().__init__(translation_key)
+        self.translation_key = translation_key
+
+
 class FakeCoordinator:
     def __class_getitem__(cls, item):
         return cls
@@ -107,7 +127,7 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         modules_patch = patch.dict(sys.modules, dependencies)
         modules_patch.start()
         self.addCleanup(modules_patch.stop)
-        for name in ("const", "api", "coordinator"):
+        for name in ("const", "protocol", "api", "coordinator"):
             qualified_name = f"_r2d2_tests.{name}"
             spec = importlib.util.spec_from_file_location(qualified_name, COMPONENT / f"{name}.py")
             loaded = importlib.util.module_from_spec(spec)
@@ -246,7 +266,7 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_automatic_sleep_notification_publishes_immediately(self):
         await self.api.async_get_status()
         # Known v2 did-sleep packet: flags, DID, CID, SEQ, checksum.
-        self.clients[0].notify(self.api_module.R2_CHAR_CMD, b"\x8d\x00\x13\x1a\xff\xd3\xd8")
+        self.clients[0].notify(self.api_module.API_CHAR_UUID, b"\x8d\x00\x13\x1a\xff\xd3\xd8")
         self.assertTrue(self.coordinator.data["asleep"])
         self.assertEqual(self.coordinator.data["sleep_state_source"], "notification")
         self.assertTrue(self.coordinator.data["connected"])
@@ -258,24 +278,24 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         client = self.clients[0]
         packet = self.power_notification()
         for byte in packet[:-1]:
-            client.notify(self.api_module.R2_CHAR_CMD, bytes([byte]))
+            client.notify(self.api_module.API_CHAR_UUID, bytes([byte]))
         self.assertFalse(self.api.is_asleep)
-        client.notify(self.api_module.R2_CHAR_CMD, packet[-1:])
+        client.notify(self.api_module.API_CHAR_UUID, packet[-1:])
         self.assertTrue(self.api.is_asleep)
 
     async def test_routed_escaped_sleep_notification(self):
         await self.api.async_get_status()
-        self.clients[0].notify(self.api_module.R2_CHAR_CMD, self.power_notification(routing=True))
+        self.clients[0].notify(self.api_module.API_CHAR_UUID, self.power_notification(routing=True))
         self.assertTrue(self.api.is_asleep)
 
     async def test_sleep_warning_does_not_mark_droid_asleep(self):
         await self.api.async_get_status()
-        self.clients[0].notify(self.api_module.R2_CHAR_CMD, self.power_notification(command=0x19))
+        self.clients[0].notify(self.api_module.API_CHAR_UUID, self.power_notification(command=0x19))
         self.assertFalse(self.api.is_asleep)
 
     async def test_response_packet_does_not_masquerade_as_sleep_event(self):
         await self.api.async_get_status()
-        self.clients[0].notify(self.api_module.R2_CHAR_CMD, self.power_notification(response=True))
+        self.clients[0].notify(self.api_module.API_CHAR_UUID, self.power_notification(response=True))
         self.assertFalse(self.api.is_asleep)
 
     async def test_invalid_notification_is_ignored_and_parser_recovers(self):
@@ -287,19 +307,19 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
             bad_checksum, b"\x8d\xab\x99\xd8", b"\x8d\xab\xd8",
             b"\x8d\x30\xff\xd8", b"\x8d" + b"\x00" * 5000 + b"\xd8",
         ):
-            client.notify(self.api_module.R2_CHAR_CMD, packet)
+            client.notify(self.api_module.API_CHAR_UUID, packet)
             self.assertFalse(self.api.is_asleep)
-        client.notify(self.api_module.R2_CHAR_CMD, self.power_notification())
+        client.notify(self.api_module.API_CHAR_UUID, self.power_notification())
         self.assertTrue(self.api.is_asleep)
 
     async def test_notification_channels_do_not_share_partial_packets(self):
         await self.api.async_get_status()
         packet = self.power_notification()
         client = self.clients[0]
-        client.notify(self.api_module.R2_CHAR_CMD, packet[:4])
-        client.notify(self.api_module.R2_CHAR_NOTIFY_1, packet[4:])
+        client.notify(self.api_module.API_CHAR_UUID, packet[:4])
+        client.notify(self.api_module.DFU_CHAR_UUID, packet[4:])
         self.assertFalse(self.api.is_asleep)
-        client.notify(self.api_module.R2_CHAR_CMD, packet[4:])
+        client.notify(self.api_module.API_CHAR_UUID, packet[4:])
         self.assertTrue(self.api.is_asleep)
 
     async def test_notifications_from_old_connection_are_ignored(self):
@@ -307,12 +327,12 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         old = self.clients[0]
         old.drop()
         await self.api.async_get_status()
-        old.notify(self.api_module.R2_CHAR_CMD, self.power_notification())
+        old.notify(self.api_module.API_CHAR_UUID, self.power_notification())
         self.assertFalse(self.api.is_asleep)
 
     async def test_wake_clears_automatic_sleep_status_immediately(self):
         await self.api.async_get_status()
-        self.clients[0].notify(self.api_module.R2_CHAR_CMD, self.power_notification())
+        self.clients[0].notify(self.api_module.API_CHAR_UUID, self.power_notification())
         await self.api.async_wake()
         self.assertFalse(self.coordinator.data["asleep"])
         self.assertEqual(self.coordinator.data["sleep_state_source"], "command")
@@ -320,7 +340,7 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_concatenated_notifications(self):
         await self.api.async_get_status()
         self.clients[0].notify(
-            self.api_module.R2_CHAR_CMD,
+            self.api_module.API_CHAR_UUID,
             self.power_notification(command=0x19) + self.power_notification(),
         )
         self.assertTrue(self.api.is_asleep)
@@ -359,7 +379,7 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_required_notification_failure_does_not_report_connected(self):
         client = FakeClient()
-        client.notify_error_uuid = self.api_module.R2_CHAR_CMD
+        client.notify_error_uuid = self.api_module.API_CHAR_UUID
         self.connect.side_effect = None
         self.connect.return_value = client
         status = await self.api.async_get_status()
@@ -420,7 +440,7 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_optional_notification_failure_is_tolerated(self):
         client = FakeClient()
-        client.notify_error_uuid = self.api_module.R2_CHAR_NOTIFY_1
+        client.notify_error_uuid = self.api_module.DFU_CHAR_UUID
         self.connect.side_effect = None
         self.connect.return_value = client
         status = await self.api.async_get_status()
@@ -460,14 +480,25 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         )
         dependencies = {
             "voluptuous": vol,
-            "homeassistant.config_entries": module("homeassistant.config_entries", ConfigEntry=object),
-            "homeassistant.exceptions": module("homeassistant.exceptions", HomeAssistantError=RuntimeError),
+            "homeassistant.config_entries": module(
+                "homeassistant.config_entries", ConfigEntry=FakeConfigEntryBase,
+                ConfigEntryState=FakeConfigEntryState,
+            ),
+            "homeassistant.exceptions": module(
+                "homeassistant.exceptions", HomeAssistantError=FakeHomeAssistantError,
+                ServiceValidationError=FakeServiceValidationError,
+            ),
             "homeassistant.helpers.typing": module("homeassistant.helpers.typing", ConfigType=dict),
         }
         sys.modules["homeassistant.core"].ServiceCall = object
         helpers = sys.modules["homeassistant.helpers"]
-        helpers.config_validation = SimpleNamespace(entity_id=str, string=str)
-        helpers.device_registry = SimpleNamespace()
+        helpers.config_validation = SimpleNamespace(
+            entity_id=str, string=str, config_entry_only_config_schema=lambda domain: None,
+        )
+        helpers.device_registry = SimpleNamespace(async_get=lambda hass: self.device_registry)
+        helpers.entity_registry = SimpleNamespace(async_get=lambda hass: self.entity_registry)
+        self.device_registry = SimpleNamespace(async_get=lambda device_id: None)
+        self.entity_registry = SimpleNamespace(async_get=lambda entity_id: None)
         modules_patch = patch.dict(sys.modules, dependencies)
         modules_patch.start()
         self.addCleanup(modules_patch.stop)
@@ -560,6 +591,99 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(entry.runtime_data.coordinator.data["connected"])
         self.assertTrue(entry.runtime_data.coordinator.last_update_success)
         self.assertEqual(len(self.clients[0].writes), 2)  # Authentication and wake.
+
+    async def setup_services(self, entries):
+        """Run async_setup with fake config entries and capture service handlers."""
+        integration = self.load_integration()
+        handlers = {}
+        hass = SimpleNamespace(
+            services=SimpleNamespace(
+                async_register=lambda domain, name, handler, schema: handlers.__setitem__(
+                    name, handler
+                ),
+            ),
+            config_entries=SimpleNamespace(
+                async_get_entry=lambda entry_id: next(
+                    (e for e in entries if e.entry_id == entry_id), None
+                ),
+                async_entries=lambda domain: [e for e in entries if e.domain == domain],
+            ),
+        )
+        self.assertTrue(await integration.async_setup(hass, {}))
+        return integration, handlers
+
+    def fake_entry(self, entry_id, domain="sphero_r2d2_ble", loaded=True):
+        api = SimpleNamespace(
+            async_play_animation=AsyncMock(), async_set_stance=AsyncMock(),
+        )
+        coordinator = SimpleNamespace(
+            async_request_refresh=AsyncMock(), async_update_local_state=lambda **kwargs: None,
+        )
+        state = FakeConfigEntryState
+        return SimpleNamespace(
+            entry_id=entry_id, domain=domain,
+            state=state.LOADED if loaded else state.NOT_LOADED,
+            runtime_data=SimpleNamespace(api=api, coordinator=coordinator),
+        )
+
+    async def test_service_entity_id_resolves_through_entity_registry(self):
+        # Regression: entities never expose a config_entry_id state attribute.
+        first, second = self.fake_entry("one"), self.fake_entry("two")
+        _, handlers = await self.setup_services([first, second])
+        self.entity_registry.async_get = lambda entity_id: (
+            SimpleNamespace(config_entry_id="two") if entity_id == "select.r2_d2_stance" else None
+        )
+        call = SimpleNamespace(data={"animation_id": 7, "entity_id": "select.r2_d2_stance"})
+        await handlers["play_animation"](call)
+        second.runtime_data.api.async_play_animation.assert_awaited_once_with(7)
+        first.runtime_data.api.async_play_animation.assert_not_awaited()
+
+    async def test_service_entity_from_other_integration_is_rejected(self):
+        other = self.fake_entry("other", domain="light")
+        _, handlers = await self.setup_services([self.fake_entry("one"), other])
+        self.entity_registry.async_get = lambda entity_id: SimpleNamespace(config_entry_id="other")
+        with self.assertRaises(FakeServiceValidationError) as raised:
+            await handlers["set_stance"](
+                SimpleNamespace(data={"stance": "Tripod", "entity_id": "light.kitchen"})
+            )
+        self.assertEqual(raised.exception.translation_key, "entity_not_r2d2")
+
+    async def test_service_unknown_entity_is_rejected(self):
+        _, handlers = await self.setup_services([self.fake_entry("one")])
+        with self.assertRaises(FakeServiceValidationError) as raised:
+            await handlers["set_stance"](
+                SimpleNamespace(data={"stance": "Tripod", "entity_id": "select.missing"})
+            )
+        self.assertEqual(raised.exception.translation_key, "entity_not_found")
+
+    async def test_service_device_id_skips_unloaded_entries(self):
+        unloaded, loaded = self.fake_entry("one", loaded=False), self.fake_entry("two")
+        _, handlers = await self.setup_services([unloaded, loaded])
+        self.device_registry.async_get = lambda device_id: SimpleNamespace(
+            config_entries={"one", "two"}
+        )
+        await handlers["set_stance"](SimpleNamespace(data={"stance": "Bipod", "device_id": "dev"}))
+        loaded.runtime_data.api.async_set_stance.assert_awaited_once_with("Bipod")
+
+    async def test_service_without_target_needs_single_loaded_droid(self):
+        only = self.fake_entry("one")
+        entries = [only, self.fake_entry("two", loaded=False)]
+        _, handlers = await self.setup_services(entries)
+        await handlers["play_animation"](SimpleNamespace(data={"animation_id": 3}))
+        only.runtime_data.api.async_play_animation.assert_awaited_once_with(3)
+
+        entries.append(self.fake_entry("three"))
+        with self.assertRaises(FakeServiceValidationError) as raised:
+            await handlers["play_animation"](SimpleNamespace(data={"animation_id": 3}))
+        self.assertEqual(raised.exception.translation_key, "target_required")
+
+    async def test_service_command_failure_becomes_home_assistant_error(self):
+        entry = self.fake_entry("one")
+        _, handlers = await self.setup_services([entry])
+        api = entry.runtime_data.api
+        api.async_play_animation.side_effect = self.api_module.R2D2Error("offline")
+        with self.assertRaises(FakeHomeAssistantError):
+            await handlers["play_animation"](SimpleNamespace(data={"animation_id": 3}))
 
 
 if __name__ == "__main__":

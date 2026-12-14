@@ -1,12 +1,18 @@
-"""BLE API wrapper for the Sphero R2-D2 toy."""
+"""Async BLE client for the Sphero R2-D2 droid.
+
+Packet framing lives in ``protocol.py`` (Sphero API v2 specification); the
+command and characteristic identifiers used here are documented in
+``const.py``. This module only handles the Home Assistant side: connection
+lifecycle, serialising commands, reconnect backoff and cached state.
+"""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from datetime import UTC, datetime
 import logging
 import struct
-from collections.abc import Callable
-from datetime import datetime, timezone
 from time import monotonic
 from typing import Any
 
@@ -16,18 +22,27 @@ from bleak_retry_connector import BleakClientWithServiceCache, establish_connect
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 
+from . import protocol
 from .const import (
+    ANIMATION_ID_MAX,
+    ANIMATION_ID_MIN,
     ANIMATRONIC_DEVICE_ID,
+    ANIMATRONIC_PERFORM_LEG_ACTION,
+    ANIMATRONIC_PLAY_ANIMATION,
     ANIMATRONIC_SET_HEAD_POSITION,
-    AUTH_MESSAGE,
-    BATTERY_CHAR_UUID,
+    ANTI_DOS_CHAR_UUID,
+    ANTI_DOS_UNLOCK,
+    API_CHAR_UUID,
+    BATTERY_LEVEL_CHAR_UUID,
+    DFU_CHAR_UUID,
     HEAD_POSITION_MAX,
     HEAD_POSITION_MIN,
     IO_DEVICE_ID,
     IO_SET_ALL_LEDS_WITH_16_BIT_MASK,
-    R2_CHAR_AUTH,
-    R2_CHAR_CMD,
-    R2_CHAR_NOTIFY_1,
+    POWER_DEVICE_ID,
+    POWER_DID_SLEEP_NOTIFY,
+    POWER_SLEEP,
+    POWER_WAKE,
     R2_LED_BACK_BLUE,
     R2_LED_BACK_GREEN,
     R2_LED_BACK_RED,
@@ -42,9 +57,16 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-ESCAPE_START = 0x8D
-ESCAPE_ESCAPE = 0xAB
-ESCAPE_END = 0xD8
+CONNECT_SETUP_TIMEOUT = 30
+GATT_TIMEOUT = 15
+SETTLE_DELAY = 0.3
+RETRY_DELAY_MIN = 60.0
+RETRY_DELAY_MAX = 300.0
+
+_WAKE = (POWER_DEVICE_ID, POWER_WAKE)
+_SLEEP = (POWER_DEVICE_ID, POWER_SLEEP)
+
+RGB = tuple[int, int, int]
 
 
 class R2D2Error(Exception):
@@ -52,80 +74,112 @@ class R2D2Error(Exception):
 
 
 class R2D2NotFoundError(R2D2Error):
-    """Raised when the BLE device cannot be found."""
+    """Raised when Home Assistant has no connectable path to the droid."""
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _clamp_byte(value: int) -> int:
+    return max(0, min(255, int(value)))
 
 
 class R2D2Api:
-    """Thin command wrapper around the R2-D2 BLE protocol."""
+    """Command and state wrapper for one droid."""
 
     def __init__(self, hass: HomeAssistant, address: str, name: str) -> None:
         self.hass = hass
         self.address = address.upper()
         self.name = name
-        self._client: BleakClient | None = None
+
         self._lock = asyncio.Lock()
-        self._sequence = 0
+        self._client: BleakClient | None = None
         self._connected = False
-        self._is_asleep = False
-        self._last_battery: int | None = None
-        self._last_stance: str | None = STANCE_STOP
-        self._front_led: tuple[int, int, int] = (0, 0, 0)
-        self._back_led: tuple[int, int, int] = (0, 0, 0)
-        self._logic_displays = 0
-        self._holo_projector = 0
-        self._head_position = 0.0
-        self._state_callback: Callable[[], None] | None = None
         self._connecting = False
+        self._stopped = False
+        self._sequence = protocol.SequenceCounter()
+        self._decoders: dict[str, protocol.StreamDecoder] = {}
+        self._state_callback: Callable[[], None] | None = None
+
+        self._retry_delay = RETRY_DELAY_MIN
+        self._next_retry = 0.0
+        self._startup_wake_pending = False
+
         self._nearby = False
         self._last_seen: datetime | None = None
         self._last_communication: datetime | None = None
-        self._battery_updated_at: datetime | None = None
         self._last_error: str | None = None
-        self._retry_delay = 60.0
-        self._next_retry = 0.0
-        self._stopped = False
-        self._startup_wake_pending = False
-        self._notification_buffers: dict[str, bytearray] = {}
+
+        self._battery: int | None = None
+        self._battery_updated_at: datetime | None = None
+        self._is_asleep = False
         self._sleep_state_source = "unknown"
+        self._stance: str = STANCE_STOP
+        self._front_led: RGB = (0, 0, 0)
+        self._back_led: RGB = (0, 0, 0)
+        self._logic_displays = 0
+        self._holo_projector = 0
+        self._head_position = 0.0
+
+    # ------------------------------------------------------------------ state
 
     def set_state_callback(self, callback: Callable[[], None] | None) -> None:
-        """Subscribe to state changes on Home Assistant's event loop."""
+        """Register a callback run on the event loop whenever state changes."""
         self._state_callback = callback
 
-    def _publish_state(self) -> None:
+    def _notify_state(self) -> None:
         if self._state_callback is not None:
             self._state_callback()
 
-    def async_update_presence(self, nearby: bool) -> None:
-        """Track advertisements separately from the active BLE connection."""
-        changed = self._nearby != nearby
-        self._nearby = nearby
-        if nearby:
-            self._last_seen = datetime.now(timezone.utc)
-        if changed:
-            self._publish_state()
-
     @property
     def is_connected(self) -> bool:
-        return self._connected and bool(self._client and self._client.is_connected)
+        client = self._client
+        return self._connected and client is not None and client.is_connected
+
+    @property
+    def is_asleep(self) -> bool:
+        return self._is_asleep
+
+    def _mark_awake(self, source: str = "command") -> None:
+        self._is_asleep = False
+        self._sleep_state_source = source
+        self._startup_wake_pending = False
+
+    def _mark_asleep(self, source: str) -> None:
+        self._is_asleep = True
+        self._sleep_state_source = source
+        self._startup_wake_pending = False
+
+    def async_update_presence(self, nearby: bool) -> None:
+        """Record advertisement presence (independent of the GATT session)."""
+        if nearby:
+            self._last_seen = _utcnow()
+        if nearby != self._nearby:
+            self._nearby = nearby
+            self._notify_state()
 
     def status_snapshot(self) -> dict[str, Any]:
-        """Return known state without connecting or waking the robot."""
+        """Return cached state without touching the radio."""
+        connected = self.is_connected
+        if self._connecting:
+            connection_status = "connecting"
+        elif connected:
+            connection_status = "connected"
+        else:
+            connection_status = "disconnected"
         return {
-            "connected": self.is_connected,
-            "connection_status": (
-                "connecting" if self._connecting else
-                "connected" if self.is_connected else "disconnected"
-            ),
+            "connected": connected,
+            "connection_status": connection_status,
             "nearby": self._nearby,
             "last_seen": self._last_seen,
             "last_communication": self._last_communication,
-            "battery_updated_at": self._battery_updated_at,
             "last_error": self._last_error,
-            "battery": self._last_battery,
+            "battery": self._battery,
+            "battery_updated_at": self._battery_updated_at,
             "asleep": self._is_asleep,
             "sleep_state_source": self._sleep_state_source,
-            "stance": self._last_stance,
+            "stance": self._stance,
             "front_led": self._front_led,
             "back_led": self._back_led,
             "logic_displays": self._logic_displays,
@@ -133,188 +187,137 @@ class R2D2Api:
             "head_position": self._head_position,
         }
 
+    # ------------------------------------------------------------- transport
+
     async def async_disconnect(self) -> None:
-        """Disconnect from the robot."""
         async with self._lock:
-            await self._async_disconnect_locked()
+            await self._disconnect_locked()
 
     async def async_shutdown(self) -> None:
-        """Prevent queued polls or actions from reconnecting after unload."""
+        """Stop all future I/O and drop the connection (config entry unload)."""
         self._stopped = True
-        self.set_state_callback(None)
+        self._state_callback = None
         await self.async_disconnect()
 
-    async def _async_disconnect_locked(self) -> None:
-        client = self._client
+    async def _disconnect_locked(self) -> None:
+        client, self._client = self._client, None
+        self._connected = False
+        self._decoders.clear()
+        self._notify_state()
+        if client is None or not client.is_connected:
+            return
+        try:
+            async with asyncio.timeout(GATT_TIMEOUT):
+                await client.disconnect()
+        except (BleakError, TimeoutError):
+            _LOGGER.debug("%s: disconnect failed", self.address, exc_info=True)
+
+    def _on_disconnected(self, client: BleakClient) -> None:
+        if client is not self._client:
+            return  # A stale callback from a previous session.
         self._client = None
         self._connected = False
-        self._notification_buffers.clear()
-        self._publish_state()
-        if client and client.is_connected:
-            try:
-                async with asyncio.timeout(15):
-                    await client.disconnect()
-            except (BleakError, TimeoutError):
-                _LOGGER.debug("Disconnect failed for %s", self.address, exc_info=True)
+        self._decoders.clear()
+        self._notify_state()
 
-    def _async_get_ble_device(self):
-        return bluetooth.async_ble_device_from_address(
-            self.hass, self.address, connectable=True
+    def _raise_not_found(self) -> None:
+        detail = ""
+        diagnostics = getattr(bluetooth, "async_address_reachability_diagnostics", None)
+        intent = getattr(bluetooth, "BluetoothReachabilityIntent", None)
+        if diagnostics is not None and intent is not None:
+            detail = f". {diagnostics(self.hass, self.address, intent.CONNECTION)}"
+        raise R2D2NotFoundError(
+            f"R2-D2 device {self.address} is not currently available to Home Assistant{detail}"
         )
 
-    async def _ensure_connected_locked(self) -> BleakClient:
+    async def _connect_locked(self) -> BleakClient:
         if self._stopped:
             raise R2D2Error("R2-D2 integration is unloading")
-        client = self._client
-        if client and client.is_connected:
-            return client
+        if self._client is not None and self._client.is_connected:
+            return self._client
 
         self._client = None
         self._connected = False
+        device = bluetooth.async_ble_device_from_address(
+            self.hass, self.address, connectable=True
+        )
+        if device is None:
+            self._raise_not_found()
 
-        ble_device = self._async_get_ble_device()
-        if ble_device is None:
-            reason = ""
-            diagnostics = getattr(bluetooth, "async_address_reachability_diagnostics", None)
-            intent = getattr(bluetooth, "BluetoothReachabilityIntent", None)
-            if diagnostics is not None and intent is not None:
-                reason = f". {diagnostics(self.hass, self.address, intent.CONNECTION)}"
-            raise R2D2NotFoundError(
-                f"R2-D2 device {self.address} is not currently available to Home Assistant{reason}"
-            )
-
-        _LOGGER.debug("Connecting to R2-D2 at %s", self.address)
+        _LOGGER.debug("%s: connecting", self.address)
         self._connecting = True
-        self._publish_state()
+        self._notify_state()
         try:
             client = await establish_connection(
                 BleakClientWithServiceCache,
-                ble_device,
+                device,
                 self.name,
-                disconnected_callback=self._disconnected,
+                disconnected_callback=self._on_disconnected,
                 max_attempts=3,
                 use_services_cache=True,
             )
             self._client = client
-            self._notification_buffers.clear()
-            async with asyncio.timeout(30):
-                await self._async_initialize_protocol(client)
+            self._decoders.clear()
+            async with asyncio.timeout(CONNECT_SETUP_TIMEOUT):
+                await self._unlock_and_subscribe(client)
             if self._client is not client or not client.is_connected:
                 raise R2D2Error("R2-D2 disconnected during initialization")
             self._connected = True
             self._last_error = None
+            self._retry_delay = RETRY_DELAY_MIN
             self._next_retry = 0.0
-            self._retry_delay = 60.0
         except BaseException:
-            await self._async_disconnect_locked()
+            await self._disconnect_locked()
             raise
         finally:
             self._connecting = False
-            self._publish_state()
+            self._notify_state()
         return client
 
-    async def _async_initialize_protocol(self, client: BleakClient) -> None:
-        """Perform the auth/notify handshake copied from the .ino sketch."""
-        def notification_callback(channel: str):
-            def received(handle, data):
-                self._notification_handler(handle, data, client=client, channel=channel)
-            return received
-
+    async def _unlock_and_subscribe(self, client: BleakClient) -> None:
+        """Unlock the API characteristic and subscribe to notifications."""
         try:
-            await client.start_notify(R2_CHAR_NOTIFY_1, notification_callback(R2_CHAR_NOTIFY_1))
-        except BleakError:
-            _LOGGER.debug(
-                "Optional notification channel unavailable for %s", self.address, exc_info=True,
+            await client.start_notify(
+                DFU_CHAR_UUID, self._make_notify_handler(client, DFU_CHAR_UUID)
             )
+        except BleakError:
+            _LOGGER.debug("%s: secondary notify channel unavailable", self.address, exc_info=True)
+        await client.write_gatt_char(ANTI_DOS_CHAR_UUID, ANTI_DOS_UNLOCK, response=True)
+        await client.start_notify(API_CHAR_UUID, self._make_notify_handler(client, API_CHAR_UUID))
+        # Give the droid a moment to accept commands after the unlock.
+        await asyncio.sleep(SETTLE_DELAY)
 
-        await client.write_gatt_char(R2_CHAR_AUTH, AUTH_MESSAGE, response=True)
+    def _make_notify_handler(self, client: BleakClient, channel: str):
+        def _handler(_sender: Any, data: bytearray) -> None:
+            self._handle_notification(client, channel, data)
+        return _handler
 
-        await client.start_notify(R2_CHAR_CMD, notification_callback(R2_CHAR_CMD))
-
-        await asyncio.sleep(0.3)
-
-    def _disconnected(self, client: BleakClient) -> None:
-        if client is not self._client:
-            return
-        self._client = None
-        self._connected = False
-        self._notification_buffers.clear()
-        self._publish_state()
-
-    def _notification_handler(
-        self, _handle, data: bytearray, *, client: BleakClient, channel: str,
-    ) -> None:
-        """Collect framed Sphero packets across BLE notification fragments."""
+    def _handle_notification(self, client: BleakClient, channel: str, data: bytearray) -> None:
         if self._stopped or client is not self._client:
             return
-        for byte in data:
-            if byte == ESCAPE_START:
-                self._notification_buffers[channel] = bytearray()
-            elif byte == ESCAPE_END:
-                frame = self._notification_buffers.pop(channel, None)
-                if frame is not None:
-                    self._process_notification_frame(frame)
-            elif (frame := self._notification_buffers.get(channel)) is not None:
-                frame.append(byte)
-                if len(frame) > 4096:
-                    self._notification_buffers.pop(channel, None)
+        decoder = self._decoders.setdefault(channel, protocol.StreamDecoder())
+        for packet in decoder.feed(data):
+            self._handle_packet(packet)
 
-    def _process_notification_frame(self, frame: bytearray) -> None:
-        """Validate v2 checksum/header before accepting did-sleep (0x13/0x1A)."""
-        decoded = bytearray()
-        escaping = False
-        escape_values = {0x23: ESCAPE_ESCAPE, 0x05: ESCAPE_START, 0x50: ESCAPE_END}
-        for byte in frame:
-            if escaping:
-                if byte not in escape_values:
-                    return
-                decoded.append(escape_values[byte])
-                escaping = False
-            elif byte == ESCAPE_ESCAPE:
-                escaping = True
-            else:
-                decoded.append(byte)
-        if escaping or len(decoded) < 5 or (sum(decoded) & 0xFF) != 0xFF:
+    def _handle_packet(self, packet: protocol.Packet) -> None:
+        if packet.is_response:
+            if packet.error not in (None, protocol.ErrorCode.SUCCESS):
+                _LOGGER.debug(
+                    "%s: command 0x%02x/0x%02x rejected: %s",
+                    self.address, packet.device_id, packet.command_id, packet.error,
+                )
             return
-        flags = decoded[0]
-        if flags & 0x80:  # Extended flags are not supported by this decoder.
+        if not packet.is_async:
             return
-        offset = 1 + bool(flags & 0x10) + bool(flags & 0x20)
-        if len(decoded) < offset + 4:
-            return
-        device, command, sequence = decoded[offset:offset + 3]
-        if device != 0x13 or flags & 0x01 or sequence != 0xFF:
-            return
-        _LOGGER.debug("R2-D2 power notification: command=0x%02x", command)
-        # Will-sleep (0x19) is a warning, not confirmation of sleep.
-        if command == 0x1A and len(decoded) == offset + 4:
-            self._is_asleep = True
-            self._sleep_state_source = "notification"
-            self._startup_wake_pending = False
-            self._last_communication = datetime.now(timezone.utc)
-            self._publish_state()
-
-    def _checksum(self, payload: bytes) -> int:
-        return (sum(payload) ^ 0xFF) & 0xFF
-
-    def _build_packet(self, device: int, command: int, payload: bytes) -> bytes:
-        base = bytearray([0x0A, device & 0xFF, command & 0xFF, self._sequence & 0xFF])
-        base.extend(payload)
-        base.append(self._checksum(base))
-
-        escaped = bytearray()
-        for byte in base:
-            if byte == ESCAPE_ESCAPE:
-                escaped.extend((ESCAPE_ESCAPE, 0x23))
-            elif byte == ESCAPE_START:
-                escaped.extend((ESCAPE_ESCAPE, 0x05))
-            elif byte == ESCAPE_END:
-                escaped.extend((ESCAPE_ESCAPE, 0x50))
-            else:
-                escaped.append(byte)
-
-        self._sequence = (self._sequence + 1) % 140
-        return bytes([ESCAPE_START]) + bytes(escaped) + bytes([ESCAPE_END])
+        did_sleep = (packet.device_id, packet.command_id) == (
+            POWER_DEVICE_ID, POWER_DID_SLEEP_NOTIFY
+        )
+        if did_sleep and not packet.data:
+            # "Will sleep" (0x19) is only a warning; "did sleep" confirms it.
+            _LOGGER.debug("%s: droid reports it went to sleep", self.address)
+            self._mark_asleep("notification")
+            self._last_communication = _utcnow()
+            self._notify_state()
 
     async def _write_packet_locked(
         self,
@@ -325,175 +328,164 @@ class R2D2Api:
         client: BleakClient | None = None,
         allow_disconnect: bool = False,
     ) -> None:
-        current_client = client or await self._ensure_connected_locked()
-        packet = self._build_packet(device, command, payload)
-        async with asyncio.timeout(15):
-            await current_client.write_gatt_char(R2_CHAR_CMD, packet, response=False)
-        if not allow_disconnect and (
-            self._client is not current_client or not current_client.is_connected
-        ):
+        client = client or await self._connect_locked()
+        frame = protocol.encode(device, command, self._sequence.take(), payload)
+        async with asyncio.timeout(GATT_TIMEOUT):
+            await client.write_gatt_char(API_CHAR_UUID, frame, response=False)
+        if not allow_disconnect and (self._client is not client or not client.is_connected):
             raise R2D2Error("R2-D2 disconnected while sending a command")
-        self._last_communication = datetime.now(timezone.utc)
+        self._last_communication = _utcnow()
         self._last_error = None
 
+    async def _fail_locked(self, err: BaseException, action: str) -> R2D2Error:
+        self._last_error = str(err) or type(err).__name__
+        await self._disconnect_locked()
+        return R2D2Error(f"R2-D2 {action} failed: {self._last_error}")
+
+    # -------------------------------------------------------------- commands
+
     async def async_send_command(
-        self, device: int, command: int, payload: bytes = b"", *,
+        self,
+        device: int,
+        command: int,
+        payload: bytes = b"",
+        *,
         wake_delay: float = 0.0,
     ) -> None:
-        """Send a raw R2-D2 packet."""
+        """Send one command, waking the droid first unless it is a power command."""
         async with self._lock:
             try:
-                # Wake only for explicit user actions, never for status polling.
-                if (device, command) not in ((0x13, 0x0D), (0x13, 0x01)):
-                    await self._write_packet_locked(0x13, 0x0D, b"")
-                    self._is_asleep = False
-                    self._sleep_state_source = "command"
-                    self._startup_wake_pending = False
+                if (device, command) not in (_WAKE, _SLEEP):
+                    await self._write_packet_locked(*_WAKE, b"")
+                    self._mark_awake()
                     if wake_delay:
-                        self._publish_state()
-                        # Keep the lock held so Sleep cannot interleave between
-                        # waking the droid and sending the requested animation.
+                        self._notify_state()
+                        # Hold the lock so a Sleep cannot slip in between.
                         await asyncio.sleep(wake_delay)
                         if not self.is_connected:
                             raise R2D2Error("R2-D2 disconnected while waking")
                 await self._write_packet_locked(device, command, payload)
-                if (device, command) != (0x13, 0x01):
+                if (device, command) != _SLEEP:
                     self._startup_wake_pending = False
             except (BleakError, TimeoutError, R2D2Error) as err:
-                self._last_error = str(err) or type(err).__name__
-                await self._async_disconnect_locked()
-                raise R2D2Error(f"R2-D2 command failed: {self._last_error}") from err
+                raise await self._fail_locked(err, "command") from err
             finally:
-                self._publish_state()
+                self._notify_state()
 
     async def async_wake(self) -> None:
-        await self.async_send_command(0x13, 0x0D)
-        self._is_asleep = False
-        self._sleep_state_source = "command"
-        self._publish_state()
+        await self.async_send_command(*_WAKE)
+        self._mark_awake()
+        self._notify_state()
 
     async def async_sleep(self) -> None:
-        # Keep the sleep command and disconnect atomic with respect to polls.
         async with self._lock:
             try:
-                await self._write_packet_locked(0x13, 0x01, b"", allow_disconnect=True)
+                # The droid may drop the link as soon as it sleeps.
+                await self._write_packet_locked(*_SLEEP, b"", allow_disconnect=True)
             except (BleakError, TimeoutError, R2D2Error) as err:
-                self._last_error = str(err) or type(err).__name__
-                await self._async_disconnect_locked()
-                raise R2D2Error(f"R2-D2 sleep failed: {self._last_error}") from err
-            self._is_asleep = True
-            self._sleep_state_source = "command"
-            self._startup_wake_pending = False
-            await self._async_disconnect_locked()
+                raise await self._fail_locked(err, "sleep") from err
+            self._mark_asleep("command")
+            await self._disconnect_locked()
 
     async def async_play_animation(self, animation_id: int) -> None:
-        if not 0 <= animation_id <= 56:
-            raise ValueError("animation_id must be between 0 and 56")
+        if not ANIMATION_ID_MIN <= animation_id <= ANIMATION_ID_MAX:
+            raise ValueError(
+                f"animation_id must be between {ANIMATION_ID_MIN} and {ANIMATION_ID_MAX}"
+            )
         await self.async_send_command(
-            0x17, 0x05, bytes((0x00, animation_id)), wake_delay=0.5,
+            ANIMATRONIC_DEVICE_ID,
+            ANIMATRONIC_PLAY_ANIMATION,
+            animation_id.to_bytes(2, "big"),
+            wake_delay=0.5,
         )
-        self._is_asleep = False
 
     async def async_set_stance(self, stance: str) -> None:
         if stance not in STANCE_TO_VALUE:
             raise ValueError(f"Unsupported stance: {stance}")
-        await self.async_send_command(0x17, 0x0D, bytes((STANCE_TO_VALUE[stance],)))
-        self._last_stance = stance
-        self._is_asleep = False
+        await self.async_send_command(
+            ANIMATRONIC_DEVICE_ID,
+            ANIMATRONIC_PERFORM_LEG_ACTION,
+            bytes((STANCE_TO_VALUE[stance],)),
+        )
+        self._stance = stance
 
     async def async_set_head_position(self, position: float) -> None:
-        clamped = max(float(HEAD_POSITION_MIN), min(float(HEAD_POSITION_MAX), float(position)))
+        degrees = min(float(HEAD_POSITION_MAX), max(float(HEAD_POSITION_MIN), float(position)))
         await self.async_send_command(
             ANIMATRONIC_DEVICE_ID,
             ANIMATRONIC_SET_HEAD_POSITION,
-            struct.pack(">f", clamped),
+            struct.pack(">f", degrees),
         )
-        self._head_position = clamped
-        self._is_asleep = False
+        self._head_position = degrees
 
-    async def async_set_front_led(self, rgb: tuple[int, int, int]) -> None:
-        await self._async_set_leds(
-            (
-                (R2_LED_FRONT_RED, rgb[0]),
-                (R2_LED_FRONT_GREEN, rgb[1]),
-                (R2_LED_FRONT_BLUE, rgb[2]),
-            )
+    async def async_set_front_led(self, rgb: RGB) -> None:
+        await self._set_leds(
+            {R2_LED_FRONT_RED: rgb[0], R2_LED_FRONT_GREEN: rgb[1], R2_LED_FRONT_BLUE: rgb[2]}
         )
         self._front_led = rgb
-        self._is_asleep = False
 
-    async def async_set_back_led(self, rgb: tuple[int, int, int]) -> None:
-        await self._async_set_leds(
-            (
-                (R2_LED_BACK_RED, rgb[0]),
-                (R2_LED_BACK_GREEN, rgb[1]),
-                (R2_LED_BACK_BLUE, rgb[2]),
-            )
+    async def async_set_back_led(self, rgb: RGB) -> None:
+        await self._set_leds(
+            {R2_LED_BACK_RED: rgb[0], R2_LED_BACK_GREEN: rgb[1], R2_LED_BACK_BLUE: rgb[2]}
         )
         self._back_led = rgb
-        self._is_asleep = False
 
     async def async_set_logic_displays(self, brightness: int) -> None:
-        level = max(0, min(255, brightness))
-        await self._async_set_leds(((R2_LED_LOGIC_DISPLAYS, level),))
+        level = _clamp_byte(brightness)
+        await self._set_leds({R2_LED_LOGIC_DISPLAYS: level})
         self._logic_displays = level
-        self._is_asleep = False
 
     async def async_set_holo_projector(self, brightness: int) -> None:
-        level = max(0, min(255, brightness))
-        await self._async_set_leds(((R2_LED_HOLO_PROJECTOR, level),))
+        level = _clamp_byte(brightness)
+        await self._set_leds({R2_LED_HOLO_PROJECTOR: level})
         self._holo_projector = level
-        self._is_asleep = False
 
-    async def _async_set_leds(self, led_values: tuple[tuple[int, int], ...]) -> None:
+    async def _set_leds(self, levels: dict[int, int]) -> None:
+        """Set LEDs by index; values are sent in ascending index order."""
         mask = 0
-        payload = bytearray()
-        for led_index, value in led_values:
-            mask |= 1 << led_index
-            payload.append(max(0, min(255, value)))
+        for index in levels:
+            mask |= 1 << index
+        values = bytes(_clamp_byte(levels[index]) for index in sorted(levels))
         await self.async_send_command(
             IO_DEVICE_ID,
             IO_SET_ALL_LEDS_WITH_16_BIT_MASK,
-            bytes(((mask >> 8) & 0xFF, mask & 0xFF, *payload)),
+            mask.to_bytes(2, "big") + values,
         )
 
+    # ---------------------------------------------------------------- polling
+
     async def async_startup(self) -> dict[str, Any]:
-        """Request an initial wake, retrying when a powered-off droid returns."""
+        """Queue a wake for the first successful connection, then poll."""
         if not self._is_asleep and not self._stopped:
             self._startup_wake_pending = True
         return await self.async_get_status()
 
     async def async_get_status(self) -> dict[str, Any]:
-        """Read status, respecting intentional sleep and reconnect backoff."""
+        """Poll the battery level without waking a sleeping droid."""
         async with self._lock:
-            if self._stopped or self._is_asleep or (
-                not self.is_connected and monotonic() < self._next_retry
-            ):
+            if self._stopped or self._is_asleep:
+                return self.status_snapshot()
+            if not self.is_connected and monotonic() < self._next_retry:
                 return self.status_snapshot()
             try:
-                client = await self._ensure_connected_locked()
+                client = await self._connect_locked()
                 if self._startup_wake_pending:
-                    await self._write_packet_locked(0x13, 0x0D, b"", client=client)
-                    self._startup_wake_pending = False
-                    self._is_asleep = False
-                    self._sleep_state_source = "command"
-                async with asyncio.timeout(15):
-                    raw = await client.read_gatt_char(BATTERY_CHAR_UUID)
+                    await self._write_packet_locked(*_WAKE, b"", client=client)
+                    self._mark_awake()
+                async with asyncio.timeout(GATT_TIMEOUT):
+                    raw = await client.read_gatt_char(BATTERY_LEVEL_CHAR_UUID)
                 if raw:
-                    self._last_battery = int(raw[0])
-                    self._battery_updated_at = datetime.now(timezone.utc)
-                    self._last_communication = self._battery_updated_at
+                    now = _utcnow()
+                    self._battery = int(raw[0])
+                    self._battery_updated_at = now
+                    self._last_communication = now
                     self._last_error = None
             except (BleakError, TimeoutError, R2D2Error) as err:
-                _LOGGER.debug("Status read failed for %s", self.address, exc_info=True)
+                _LOGGER.debug("%s: status poll failed", self.address, exc_info=True)
                 self._last_error = str(err) or type(err).__name__
                 if self._startup_wake_pending:
-                    await self._async_disconnect_locked()
+                    await self._disconnect_locked()
                 if not self.is_connected:
                     self._next_retry = monotonic() + self._retry_delay
-                    self._retry_delay = min(self._retry_delay * 2, 300.0)
+                    self._retry_delay = min(self._retry_delay * 2, RETRY_DELAY_MAX)
             return self.status_snapshot()
-
-    @property
-    def is_asleep(self) -> bool:
-        return self._is_asleep

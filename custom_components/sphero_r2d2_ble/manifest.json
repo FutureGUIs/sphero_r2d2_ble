@@ -3,10 +3,6 @@
   "name": "Sphero R2-D2 BLE",
   "bluetooth": [
     {
-      "service_uuid": "00020001-574f-4f20-5370-6865726f2121",
-      "connectable": true
-    },
-    {
       "local_name": "D2-*",
       "connectable": true
     },
@@ -15,15 +11,25 @@
       "connectable": true
     }
   ],
-  "categories": ["media_entertainment"],
-  "codeowners": ["@FutureGUIs"],
+  "categories": [
+    "media_entertainment"
+  ],
+  "codeowners": [
+    "@FutureGUIs"
+  ],
   "config_flow": true,
-  "dependencies": ["bluetooth_adapters"],
+  "dependencies": [
+    "bluetooth_adapters"
+  ],
   "documentation": "https://github.com/FutureGUIs/sphero_r2d2_ble",
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/FutureGUIs/sphero_r2d2_ble/issues",
-  "loggers": ["custom_components.sphero_r2d2_ble"],
-  "requirements": ["bleak-retry-connector>=3.9.0"],
-  "version": "0.3.2"
+  "loggers": [
+    "bleak_retry_connector"
+  ],
+  "requirements": [
+    "bleak-retry-connector>=3.9.0"
+  ],
+  "version": "0.4.0"
 }

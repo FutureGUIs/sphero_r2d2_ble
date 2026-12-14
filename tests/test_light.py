@@ -22,9 +22,12 @@ def module(name, **attributes):
 
 
 class FakeEntity:
-    def __init__(self, runtime_data):
+    def __init__(self, runtime_data, key):
         self.coordinator = runtime_data.coordinator
         self.api = runtime_data.api
+
+    async def _async_command(self, action, *args):
+        await action(*args)
 
 
 class FakeCoordinator:
@@ -77,7 +80,7 @@ class LedLightTests(unittest.IsolatedAsyncioTestCase):
             coordinator=self.coordinator, api=SimpleNamespace(address="AA:BB"),
         )
         self.entity = self.light.R2D2LedLight(
-            runtime, name="Front LED", key="front_led", data_key="front_led", setter=setter,
+            runtime, key="front_led", data_key="front_led", setter=setter,
         )
 
     async def test_turn_on_without_colour_defaults_to_white(self):
