@@ -1,21 +1,143 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
         "title": "Set up Sphero R2-D2 BLE",
-        "description": "Choose a discovered droid or enter its Bluetooth address manually.",
+        "description": "Choose a discovered droid, or enter its Bluetooth address if it is not listed.",
         "data": {
-          "name": "Name",
-          "address": "Bluetooth address"
+          "address": "Bluetooth address",
+          "name": "Name"
+        },
+        "data_description": {
+          "address": "The droid's Bluetooth MAC address, for example D2:12:34:56:78:9A.",
+          "name": "Name used for the device when it is added manually."
         }
+      },
+      "bluetooth_confirm": {
+        "description": "Do you want to set up {name}?"
       }
     },
     "error": {
-      "no_devices_found": "No supported Sphero droids are currently visible over Bluetooth."
+      "invalid_address": "Enter a Bluetooth address in the form AA:BB:CC:DD:EE:FF."
     },
     "abort": {
-      "already_configured": "This R2-D2 device is already configured.",
+      "already_configured": "This droid is already configured.",
       "not_supported": "The discovered Bluetooth device is not supported."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connected": {
+        "name": "Connected"
+      },
+      "nearby": {
+        "name": "Nearby"
+      },
+      "asleep": {
+        "name": "Asleep"
+      }
+    },
+    "button": {
+      "wake": {
+        "name": "Wake"
+      },
+      "sleep": {
+        "name": "Sleep"
+      },
+      "play_animation": {
+        "name": "Play Animation"
+      }
+    },
+    "light": {
+      "front_led": {
+        "name": "Front LED"
+      },
+      "back_led": {
+        "name": "Back LED"
+      },
+      "logic_displays": {
+        "name": "Logic Displays"
+      },
+      "holo_projector": {
+        "name": "Holo Projector"
+      }
+    },
+    "number": {
+      "head_rotation": {
+        "name": "Head Rotation"
+      }
+    },
+    "select": {
+      "stance": {
+        "name": "Stance"
+      },
+      "animation": {
+        "name": "Animation"
+      }
+    },
+    "sensor": {
+      "battery": {
+        "name": "Battery"
+      }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "R2-D2 command failed: {error}"
+    },
+    "entity_not_found": {
+      "message": "Entity {entity_id} was not found."
+    },
+    "entity_not_r2d2": {
+      "message": "Entity {entity_id} does not belong to a loaded Sphero R2-D2."
+    },
+    "device_not_found": {
+      "message": "Device {device_id} was not found."
+    },
+    "device_not_r2d2": {
+      "message": "Device {device_id} is not a loaded Sphero R2-D2."
+    },
+    "target_required": {
+      "message": "More than one droid is set up. Target one with entity_id or device_id."
+    }
+  },
+  "services": {
+    "play_animation": {
+      "name": "Play animation",
+      "description": "Wakes the droid if needed and plays a built-in animation.",
+      "fields": {
+        "animation_id": {
+          "name": "Animation ID",
+          "description": "Animation ID (0-55). The Animation select entity lists the named animations."
+        },
+        "entity_id": {
+          "name": "Entity",
+          "description": "Any entity of the droid to target."
+        },
+        "device_id": {
+          "name": "Device",
+          "description": "The droid to target."
+        }
+      }
+    },
+    "set_stance": {
+      "name": "Set stance",
+      "description": "Moves the droid's legs into a stance.",
+      "fields": {
+        "stance": {
+          "name": "Stance",
+          "description": "Stop, Tripod, Bipod or Waddle."
+        },
+        "entity_id": {
+          "name": "Entity",
+          "description": "Any entity of the droid to target."
+        },
+        "device_id": {
+          "name": "Device",
+          "description": "The droid to target."
+        }
+      }
     }
   }
 }

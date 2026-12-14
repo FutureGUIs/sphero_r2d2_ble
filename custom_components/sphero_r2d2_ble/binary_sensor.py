@@ -25,13 +25,11 @@ async def async_setup_entry(
 
 
 class R2D2ConnectedBinarySensor(R2D2Entity, BinarySensorEntity):
-    _attr_name = "Connected"
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, runtime_data: RuntimeData) -> None:
-        super().__init__(runtime_data)
-        self._attr_unique_id = f"{self.api.address}_connected"
+        super().__init__(runtime_data, "connected")
 
     @property
     def is_on(self) -> bool:
@@ -48,12 +46,10 @@ class R2D2ConnectedBinarySensor(R2D2Entity, BinarySensorEntity):
 class R2D2NearbyBinarySensor(R2D2Entity, BinarySensorEntity):
     """Advertisement presence, independent of an active BLE session."""
 
-    _attr_name = "Nearby"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, runtime_data: RuntimeData) -> None:
-        super().__init__(runtime_data)
-        self._attr_unique_id = f"{self.api.address}_nearby"
+        super().__init__(runtime_data, "nearby")
 
     @property
     def is_on(self) -> bool:
@@ -65,12 +61,10 @@ class R2D2NearbyBinarySensor(R2D2Entity, BinarySensorEntity):
 
 
 class R2D2AsleepBinarySensor(R2D2Entity, BinarySensorEntity):
-    _attr_name = "Asleep"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, runtime_data: RuntimeData) -> None:
-        super().__init__(runtime_data)
-        self._attr_unique_id = f"{self.api.address}_asleep"
+        super().__init__(runtime_data, "asleep")
 
     @property
     def is_on(self) -> bool:

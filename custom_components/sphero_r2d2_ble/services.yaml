@@ -2,11 +2,11 @@ play_animation:
   fields:
     animation_id:
       required: true
-      example: 5
+      example: 7
       selector:
         number:
           min: 0
-          max: 56
+          max: 55
           mode: box
     entity_id:
       required: false
@@ -22,7 +22,7 @@ set_stance:
   fields:
     stance:
       required: true
-      example: tripod
+      example: Tripod
       selector:
         select:
           options:

@@ -22,16 +22,13 @@ async def async_setup_entry(
 
 
 class R2D2BatterySensor(R2D2Entity, SensorEntity):
-    _attr_name = "Battery"
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_device_class = SensorDeviceClass.BATTERY
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_unique_id = None
 
     def __init__(self, runtime_data: RuntimeData) -> None:
-        super().__init__(runtime_data)
-        self._attr_unique_id = f"{self.api.address}_battery"
+        super().__init__(runtime_data, "battery")
 
     @property
     def native_value(self):

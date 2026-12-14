@@ -36,13 +36,10 @@ neither.
 
 ## Licensing note
 
-See `THIRD_PARTY_NOTICES.md`. The BLE command logic was translated from
-`r2d2_ha_tiny.ino` in
-[h311m4n000/HA-Control-Sphero-R2D2](https://github.com/h311m4n000/HA-Control-Sphero-R2D2),
-which still had no license file as of December 8, 2026. The catalog has no
-license requirement, but redistributing derived code through the Marketplace
-reaches far more users. Asking the upstream author to add a license, or for
-written permission, before submitting is recommended.
+See `THIRD_PARTY_NOTICES.md`. Since 0.4.0 the BLE layer is written from
+Sphero's published API v2 specification and the MIT-licensed spherov2.py, and
+each protocol value in `const.py` names its source. Earlier releases contained
+code derived from an unlicensed sketch; that code has been removed.
 
 ## Submitting to hacs/default
 

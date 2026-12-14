@@ -30,19 +30,17 @@ async def async_setup_entry(
 
 
 class R2D2StanceSelect(R2D2Entity, SelectEntity):
-    _attr_name = "Stance"
     _attr_options = [STANCE_STOP, STANCE_BIPOD, STANCE_TRIPOD, STANCE_WADDLE]
 
     def __init__(self, runtime_data: RuntimeData) -> None:
-        super().__init__(runtime_data)
-        self._attr_unique_id = f"{self.api.address}_stance"
+        super().__init__(runtime_data, "stance")
 
     @property
     def current_option(self) -> str | None:
         return self.coordinator.data.get("stance") or STANCE_STOP
 
     async def async_select_option(self, option: str) -> None:
-        await self.api.async_set_stance(option)
+        await self._async_command(self.api.async_set_stance, option)
         self.coordinator.async_update_local_state(
             stance=option,
         )
@@ -50,12 +48,10 @@ class R2D2StanceSelect(R2D2Entity, SelectEntity):
 
 
 class R2D2AnimationSelect(R2D2Entity, SelectEntity):
-    _attr_name = "Animation"
     _attr_options = ANIMATION_OPTIONS
 
     def __init__(self, runtime_data: RuntimeData) -> None:
-        super().__init__(runtime_data)
-        self._attr_unique_id = f"{self.api.address}_animation"
+        super().__init__(runtime_data, "animation")
 
     @property
     def current_option(self) -> str | None:
