@@ -56,6 +56,34 @@ class RouteTests(unittest.TestCase):
         (step,) = route.plan_route([(0, 0), (-30, 0)], speed=100, full_speed_cm_s=100)
         self.assertEqual(step.heading, 270)
         self.assertTrue(step.turn_first)
+        (step,) = route.plan_route([(0, 0), (3, 30)], speed=100, full_speed_cm_s=100)
+        self.assertFalse(step.turn_first)  # ~6 degrees: just drive off
+
+    def test_curve_drives_as_arc_without_stopping(self):
+        # Quarter circle of radius 60 cm, a point every ~4.7 cm.
+        import math
+        points = [(60 - 60 * math.cos(math.radians(a)), 60 * math.sin(math.radians(a)))
+                  for a in range(0, 91, 5)]
+        steps = route.plan_route(points, speed=100, full_speed_cm_s=100)
+        self.assertGreater(len(steps), 5)
+        self.assertFalse(any(step.turn_first for step in steps))
+        self.assertAlmostEqual(sum(s.distance_cm for s in steps), 60 * math.pi / 2, delta=1)
+
+    def test_hand_wobble_is_filtered(self):
+        # A straight 40 cm line drawn with +/-1 cm wobble every 1.5 cm.
+        points = [(0, 0)] + [((-1) ** i, i * 1.5) for i in range(1, 27)] + [(0, 40)]
+        steps = route.plan_route(points, speed=100, full_speed_cm_s=100)
+        self.assertFalse(any(step.turn_first for step in steps))
+        self.assertLessEqual(len(steps), 10)
+
+    def test_sharp_corner_still_turns_in_place(self):
+        steps = route.plan_route([(0, 0), (0, 40), (30, 10)], speed=100, full_speed_cm_s=100)
+        self.assertEqual([s.turn_first for s in steps], [False, True])  # 135 degree bend
+
+    def test_short_final_leg_is_kept(self):
+        steps = route.plan_route([(0, 0), (0, 40), (2, 40)], speed=100, full_speed_cm_s=100)
+        self.assertEqual(len(steps), 2)
+        self.assertAlmostEqual(steps[-1].distance_cm, 2)
 
     def test_invalid_input(self):
         with self.assertRaises(ValueError):

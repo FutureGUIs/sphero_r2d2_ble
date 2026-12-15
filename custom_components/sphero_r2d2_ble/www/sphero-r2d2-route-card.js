@@ -6,7 +6,7 @@
  * integration and loaded automatically on every dashboard.
  *
  * type: custom:sphero-r2d2-route-card
- * entity: select.r2_d2_stance   # optional: any entity of the droid
+ * device_id: abc123            # optional: only needed with more than one droid
  * area_cm: 200                  # width of the drawing area in centimetres
  * grid_cm: 25                   # grid spacing
  * speed: 80                     # default speed (1-255)
@@ -17,6 +17,9 @@ const DOMAIN = "sphero_r2d2_ble";
 const CARD_VERSION = "0.5.0";
 const MAX_POINTS = 200;
 const TURN_DELAY_S = 0.8;
+const TURN_IN_PLACE_DEGREES = 60; // Mirrors route.TURN_IN_PLACE_DEGREES.
+const START_TURN_DEGREES = 20; // Mirrors route.START_TURN_DEGREES.
+const MIN_POINT_SPACING_CM = 4; // Mirrors route.MIN_POINT_SPACING_CM.
 const PREPARE_S = 1.5;
 
 const DEFAULTS = {
@@ -81,7 +84,7 @@ class SpheroR2D2RouteCard extends HTMLElement {
   static getConfigForm() {
     return {
       schema: [
-        { name: "entity", selector: { entity: { integration: DOMAIN } } },
+        { name: "device_id", selector: { device: { integration: DOMAIN } } },
         {
           type: "grid",
           name: "",
@@ -95,7 +98,7 @@ class SpheroR2D2RouteCard extends HTMLElement {
       ],
       computeLabel: (s) =>
         ({
-          entity: "Droid (any of its entities)",
+          device_id: "Droid (only needed if you have more than one)",
           area_cm: "Drawing area width",
           grid_cm: "Grid spacing",
           speed: "Default speed",
@@ -158,8 +161,8 @@ class SpheroR2D2RouteCard extends HTMLElement {
 
   _droidEntities() {
     const entities = this._hass?.entities || {};
-    const configured = this._config.entity && entities[this._config.entity];
-    let deviceId = configured?.device_id;
+    // device_id is the current option; entity is still accepted from 0.5.0 configs.
+    let deviceId = this._config.device_id || entities[this._config.entity]?.device_id;
     if (!deviceId) {
       const first = Object.values(entities).find((e) => e.platform === DOMAIN && e.device_id);
       deviceId = first?.device_id;
@@ -170,7 +173,7 @@ class SpheroR2D2RouteCard extends HTMLElement {
     );
     const byKey = (key) => own.find((e) => e.translation_key === key)?.entity_id;
     return {
-      target: this._config.entity || own[0]?.entity_id,
+      target: own[0]?.entity_id,
       deviceId,
       driving: byKey("driving"),
       connected: byKey("connected"),
@@ -326,7 +329,8 @@ class SpheroR2D2RouteCard extends HTMLElement {
     if (!this._drawing) return;
     const stroke = this._drawing;
     this._drawing = null;
-    const simplified = simplify(stroke, Math.max(1, this._config.area_cm / 200));
+    // Generous tolerance: hand-drawn wobble becomes a few long, smooth legs.
+    const simplified = simplify(stroke, Math.max(2, this._config.area_cm / 100));
     this._strokes[this._strokes.length - 1] = simplified;
     if (this._routePoints().length > MAX_POINTS) {
       this._strokes.pop();
@@ -338,13 +342,13 @@ class SpheroR2D2RouteCard extends HTMLElement {
   // ----------------------------------------------------------------- route
 
   _routePoints() {
+    const all = this._strokes.flat();
     const points = [{ x: 0, y: 0 }];
-    for (const stroke of this._strokes) {
-      for (const p of stroke) {
-        const last = points[points.length - 1];
-        if (Math.hypot(p.x - last.x, p.y - last.y) >= 1) points.push(p);
-      }
-    }
+    all.forEach((p, i) => {
+      const last = points[points.length - 1];
+      const min = i === all.length - 1 ? 1 : MIN_POINT_SPACING_CM;
+      if (Math.hypot(p.x - last.x, p.y - last.y) >= min) points.push(p);
+    });
     return points;
   }
 
@@ -359,7 +363,8 @@ class SpheroR2D2RouteCard extends HTMLElement {
     for (let i = 1; i < points.length; i++) {
       const length = Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
       const next = headingBetween(points[i - 1], points[i]);
-      const turn = legs.length === 0 ? next !== 0 : headingChange(heading, next) >= 20;
+      const turn =
+        headingChange(heading, next) >= (legs.length === 0 ? START_TURN_DEGREES : TURN_IN_PLACE_DEGREES);
       const duration = length / velocity;
       seconds += duration + (turn ? TURN_DELAY_S : 0);
       legs.push({ from: points[i - 1], to: points[i], start: seconds - duration, duration });
@@ -381,7 +386,7 @@ class SpheroR2D2RouteCard extends HTMLElement {
         points,
         speed: this._speed,
         full_speed_cm_s: this._config.full_speed_cm_s,
-        entity_id: droid.target,
+        device_id: droid.deviceId,
       });
       this._startProgress(plan);
     } catch (err) {
@@ -394,7 +399,7 @@ class SpheroR2D2RouteCard extends HTMLElement {
     this._stopProgress();
     if (!droid) return;
     try {
-      await this._hass.callService(DOMAIN, "stop", { entity_id: droid.target });
+      await this._hass.callService(DOMAIN, "stop", { device_id: droid.deviceId });
     } catch (err) {
       this._showError(err?.message || String(err));
     }

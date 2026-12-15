@@ -78,7 +78,7 @@ separate resource to add. Edit a dashboard, add a card, and pick
 
 ```yaml
 type: custom:sphero-r2d2-route-card
-entity: select.r2_d2_stance   # optional: any entity of the droid
+device_id: abc123            # optional: only needed with more than one droid
 area_cm: 200                  # width of the drawing area
 grid_cm: 25                   # grid spacing
 speed: 80                     # default speed, 1-255
