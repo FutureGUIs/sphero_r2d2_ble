@@ -34,6 +34,7 @@ async def async_setup_entry(
                 {"asleep": True},
             ),
             R2D2PlayAnimationButton(runtime),
+            R2D2ActionButton(runtime, "stop_driving", runtime.api.async_stop_driving),
         ]
     )
 

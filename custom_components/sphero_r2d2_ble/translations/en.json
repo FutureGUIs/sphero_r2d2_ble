@@ -36,6 +36,9 @@
       },
       "asleep": {
         "name": "Asleep"
+      },
+      "driving": {
+        "name": "Driving"
       }
     },
     "button": {
@@ -47,6 +50,9 @@
       },
       "play_animation": {
         "name": "Play Animation"
+      },
+      "stop_driving": {
+        "name": "Stop Driving"
       }
     },
     "light": {
@@ -100,6 +106,9 @@
     },
     "target_required": {
       "message": "More than one droid is set up. Target one with entity_id or device_id."
+    },
+    "route_invalid": {
+      "message": "Can't drive that route: {error}"
     }
   },
   "services": {
@@ -129,6 +138,72 @@
           "name": "Stance",
           "description": "Stop, Tripod, Bipod or Waddle."
         },
+        "entity_id": {
+          "name": "Entity",
+          "description": "Any entity of the droid to target."
+        },
+        "device_id": {
+          "name": "Device",
+          "description": "The droid to target."
+        }
+      }
+    },
+    "drive": {
+      "name": "Drive",
+      "description": "Puts the droid on three legs and drives it in one direction for a set time. Heading 0 is the way the droid is facing when the command starts.",
+      "fields": {
+        "heading": {
+          "name": "Heading",
+          "description": "Direction in degrees relative to the droid's current facing: 0 forward, 90 right, 180 back, 270 left."
+        },
+        "speed": {
+          "name": "Speed",
+          "description": "Motor speed from 1 to 255."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "How long to drive, in seconds (up to 10)."
+        },
+        "entity_id": {
+          "name": "Entity",
+          "description": "Any entity of the droid to target."
+        },
+        "device_id": {
+          "name": "Device",
+          "description": "The droid to target."
+        }
+      }
+    },
+    "drive_path": {
+      "name": "Drive path",
+      "description": "Drives the droid along a route of points, starting from where it stands and the way it faces. Timing is estimated from the speed, with no position correction.",
+      "fields": {
+        "points": {
+          "name": "Points",
+          "description": "List of [x, y] points in centimetres. The first point is the droid's position; +y is the way it faces and +x is to its right."
+        },
+        "speed": {
+          "name": "Speed",
+          "description": "Motor speed from 1 to 255."
+        },
+        "full_speed_cm_s": {
+          "name": "Full speed (cm/s)",
+          "description": "Calibration: how far the droid travels per second at speed 255 on your floor. Used to turn distances into drive times."
+        },
+        "entity_id": {
+          "name": "Entity",
+          "description": "Any entity of the droid to target."
+        },
+        "device_id": {
+          "name": "Device",
+          "description": "The droid to target."
+        }
+      }
+    },
+    "stop": {
+      "name": "Stop",
+      "description": "Cancels any running drive or route and stops the motors.",
+      "fields": {
         "entity_id": {
           "name": "Entity",
           "description": "Any entity of the droid to target."

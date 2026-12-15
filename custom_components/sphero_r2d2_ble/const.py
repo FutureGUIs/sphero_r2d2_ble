@@ -30,8 +30,23 @@ UPDATE_INTERVAL: Final = timedelta(seconds=60)
 
 SERVICE_PLAY_ANIMATION: Final = "play_animation"
 SERVICE_SET_STANCE: Final = "set_stance"
+SERVICE_DRIVE: Final = "drive"
+SERVICE_DRIVE_PATH: Final = "drive_path"
+SERVICE_STOP: Final = "stop"
 ATTR_ANIMATION_ID: Final = "animation_id"
 ATTR_STANCE: Final = "stance"
+ATTR_HEADING: Final = "heading"
+ATTR_SPEED: Final = "speed"
+ATTR_DURATION: Final = "duration"
+ATTR_POINTS: Final = "points"
+ATTR_FULL_SPEED_CM_S: Final = "full_speed_cm_s"
+
+# Route driving (open loop). Calibrate full_speed_cm_s per floor surface.
+DEFAULT_DRIVE_SPEED: Final = 80
+DEFAULT_FULL_SPEED_CM_S: Final = 100.0
+MAX_ROUTE_POINTS: Final = 200
+MAX_ROUTE_SECONDS: Final = 120.0
+MAX_DRIVE_SECONDS: Final = 10.0
 
 # --- GATT layout [sv2] -------------------------------------------------------
 
@@ -49,6 +64,7 @@ BATTERY_LEVEL_CHAR_UUID: Final = "00002a19-0000-1000-8000-00805f9b34fb"  # [bt-s
 # --- Device IDs [spec] ---------------------------------------------------------
 
 POWER_DEVICE_ID: Final = 0x13
+DRIVE_DEVICE_ID: Final = 0x16
 ANIMATRONIC_DEVICE_ID: Final = 0x17
 IO_DEVICE_ID: Final = 0x1A
 
@@ -58,6 +74,14 @@ POWER_SLEEP: Final = 0x01
 POWER_WAKE: Final = 0x0D
 POWER_WILL_SLEEP_NOTIFY: Final = 0x19
 POWER_DID_SLEEP_NOTIFY: Final = 0x1A
+
+# --- Drive commands [sv2 commands/drive.py, controls/v2.py DriveControl] -------
+
+DRIVE_RESET_YAW: Final = 0x06
+DRIVE_WITH_HEADING: Final = 0x07
+# drive_with_heading payload: speed (0-255), heading (uint16 BE, 0-359), flags.
+DRIVE_FLAG_FORWARD: Final = 0x00
+DRIVE_FLAG_BACKWARD: Final = 0x01
 
 # --- Animatronic commands [sv2 commands/animatronic.py] ------------------------
 

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.0
+
+Features:
+
+- Driving. New `drive` (heading, speed, duration), `drive_path` (a list of
+  points in cm) and `stop` services, a Stop Driving button and a Driving
+  binary sensor. Routes put the droid in the tripod stance, take its current
+  facing as heading 0, turn in place at corners and run in the background.
+  They are open loop: leg times come from an adjustable speed calibration.
+- Route card (`custom:sphero-r2d2-route-card`). Draw a path from the droid on
+  a grid and press Drive. The card ships with the integration and is loaded
+  on every dashboard automatically, with no separate resource needed. It
+  shows the route length, an estimated time and an estimated position while
+  driving.
+
+- Curved routes drive as arcs: hand-drawing wobble is filtered out and the
+  droid only stops to turn in place at sharp corners (60 degrees or more).
+- The card's droid option is a device picker, only needed with more than one
+  droid.
+
+Drive command IDs (drive with heading, reset yaw) are documented in
+`const.py` with their spherov2.py source.
+
 ## 0.4.0
 
 Licensing:
