@@ -15,6 +15,11 @@ Features:
   shows the route length, an estimated time and an estimated position while
   driving.
 
+- Curved routes drive as arcs: hand-drawing wobble is filtered out and the
+  droid only stops to turn in place at sharp corners (60 degrees or more).
+- The card's droid option is a device picker, only needed with more than one
+  droid.
+
 Drive command IDs (drive with heading, reset yaw) are documented in
 `const.py` with their spherov2.py source.
 

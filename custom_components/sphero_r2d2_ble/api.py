@@ -23,7 +23,6 @@ from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 
 from . import protocol
-from .route import DriveStep
 from .const import (
     ANIMATION_ID_MAX,
     ANIMATION_ID_MIN,
@@ -62,6 +61,7 @@ from .const import (
     STANCE_TO_VALUE,
     STANCE_TRIPOD,
 )
+from .route import DriveStep
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -499,12 +499,19 @@ class R2D2Api:
 
     async def _hold_heading(self, heading: int, speed: int, duration: float) -> None:
         """Keep driving at ``heading`` for ``duration`` seconds."""
-        remaining = duration
-        while remaining > 0:
+        # Count wall-clock time so slow BLE writes don't stretch the leg, but
+        # also count the planned pauses, so the loop always ends.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + duration
+        budget = duration
+        while (remaining := min(deadline - loop.time(), budget)) > 0:
             await self._send_drive(heading, speed)
+            remaining = min(deadline - loop.time(), budget)
+            if remaining <= 0:
+                break
             pause = min(DRIVE_REFRESH, remaining)
             await asyncio.sleep(pause)
-            remaining -= pause
+            budget -= pause
 
     async def _run_steps(self, steps: list[DriveStep]) -> None:
         heading = 0
@@ -523,7 +530,10 @@ class R2D2Api:
                 _LOGGER.debug("%s: stop after route failed", self.address, exc_info=True)
 
     async def _start_drive(self, steps: list[DriveStep], description: str) -> None:
-        await self._cancel_drive()
+        # Another call may start a route while we wait for the old one to stop,
+        # so loop until nothing is running; nothing awaits after the loop.
+        while self._drive_task is not None and not self._drive_task.done():
+            await self._cancel_drive()
         if self._stopped:
             raise R2D2Error("R2-D2 integration is unloading")
         task = self.hass.async_create_background_task(
@@ -583,7 +593,9 @@ class R2D2Api:
         """Cancel any route and stop the motors."""
         was_driving = self.is_driving
         await self._cancel_drive()
-        if not was_driving:
+        if not was_driving and self.is_connected:
+            # Belt and braces: make sure the motors are off. Skipped when not
+            # connected, since the droid can't be driving without a session.
             await self._send_drive(0, 0)
 
     # ---------------------------------------------------------------- polling

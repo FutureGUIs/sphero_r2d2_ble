@@ -228,10 +228,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         DOMAIN, SERVICE_DRIVE_PATH, handle_drive_path, schema=DRIVE_PATH_SCHEMA
     )
     hass.services.async_register(DOMAIN, SERVICE_STOP, handle_stop, schema=STOP_SCHEMA)
-    await async_register_card(hass)
     hass.services.async_register(
         DOMAIN, SERVICE_SET_STANCE, handle_set_stance, schema=SET_STANCE_SCHEMA
     )
+    # The card is optional; a problem serving it must not break the integration.
+    try:
+        await async_register_card(hass)
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("Could not register the route card")
     return True
 
 

@@ -686,6 +686,24 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
             await handlers["play_animation"](SimpleNamespace(data={"animation_id": 3}))
         self.assertEqual(raised.exception.translation_key, "target_required")
 
+    async def test_card_registration_failure_keeps_all_services(self):
+        integration = self.load_integration()
+        handlers = {}
+        hass = SimpleNamespace(
+            services=SimpleNamespace(
+                async_register=lambda domain, name, handler, schema: handlers.__setitem__(
+                    name, handler
+                ),
+            ),
+        )
+        with patch.object(
+            integration, "async_register_card", AsyncMock(side_effect=OSError("boom"))
+        ):
+            self.assertTrue(await integration.async_setup(hass, {}))
+        self.assertEqual(
+            sorted(handlers), ["drive", "drive_path", "play_animation", "set_stance", "stop"]
+        )
+
     async def test_service_command_failure_becomes_home_assistant_error(self):
         entry = self.fake_entry("one")
         _, handlers = await self.setup_services([entry])
@@ -795,13 +813,78 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.api.is_driving)
         self.assertTrue(self.api.is_asleep)
 
-    async def test_stop_when_idle_sends_zero_speed(self):
-        await self.api.async_stop_driving()
+    async def test_stop_when_idle_sends_zero_speed_if_connected(self):
         const = self.const_module
+        await self.api.async_wake()
+        await self.api.async_stop_driving()
         frames = self.drive_frames(self.clients[0])
         self.assertEqual(
-            frames, [(const.DRIVE_DEVICE_ID, const.DRIVE_WITH_HEADING, bytes([0, 0, 0, 0]))],
+            frames[-1], (const.DRIVE_DEVICE_ID, const.DRIVE_WITH_HEADING, bytes([0, 0, 0, 0])),
         )
+
+    async def test_stop_when_idle_and_disconnected_does_not_connect(self):
+        await self.api.async_stop_driving()
+        self.assertEqual(self.clients, [])
+
+    async def test_concurrent_route_starts_leave_one_route_running(self):
+        # Regression: two starts racing through the cancel could orphan a route
+        # that Stop could no longer reach.
+        self.make_route_hass()
+        gate = asyncio.Event()
+        real_sleep = _REAL_SLEEP
+
+        async def held_sleep(delay):
+            if delay == self.api_module.DRIVE_REFRESH:
+                await gate.wait()
+            await real_sleep(0)
+
+        self.api_module.asyncio.sleep.side_effect = held_sleep
+        route = importlib.import_module("_r2d2_tests.route")
+        steps = route.plan_route([(0, 0), (0, 100)], speed=100, full_speed_cm_s=100)
+        await self.api.async_drive_route(steps)
+        for _ in range(20):
+            await real_sleep(0)
+        tasks = []
+        original = self.api.hass.async_create_background_task
+
+        def track(target, name):
+            task = original(target, name)
+            tasks.append(task)
+            return task
+
+        self.api.hass.async_create_background_task = track
+        await asyncio.gather(
+            self.api.async_drive_route(steps), self.api.async_drive_route(steps)
+        )
+        for _ in range(20):
+            await real_sleep(0)
+        running = [task for task in tasks if not task.done()]
+        self.assertEqual(len(running), 1)
+        self.assertIs(running[0], self.api._drive_task)
+        await self.api.async_stop_driving()
+        self.assertTrue(all(task.done() for task in tasks))
+
+    async def test_leg_timing_counts_slow_writes(self):
+        # Each drive write takes 0.2 s of "wall clock"; the leg must still end
+        # after ~1 s, not after 1 s of sleeps plus all the write time.
+        self.make_route_hass()
+        clock = {"now": 0.0}
+        loop = asyncio.get_running_loop()
+        sleeps = []
+
+        async def timed_sleep(delay):
+            sleeps.append(delay)
+            clock["now"] += delay
+
+        async def slow_send(heading, speed, *, wake=False):
+            clock["now"] += 0.2
+
+        self.api_module.asyncio.sleep.side_effect = timed_sleep
+        with patch.object(loop, "time", side_effect=lambda: clock["now"]), \
+                patch.object(self.api, "_send_drive", side_effect=slow_send) as send:
+            await self.api._hold_heading(0, 100, 1.0)
+        self.assertAlmostEqual(clock["now"], 1.0, delta=0.21)
+        self.assertLessEqual(send.call_count, 3)
 
 
 if __name__ == "__main__":
