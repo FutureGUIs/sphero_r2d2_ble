@@ -13,6 +13,8 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
+_REAL_SLEEP = asyncio.sleep
+
 
 COMPONENT = Path(__file__).resolve().parents[1] / "custom_components" / "sphero_r2d2_ble"
 
@@ -475,8 +477,9 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
             bluetooth.async_register_advertisement_callback = lambda *args, **kwargs: lambda: None
         vol = module(
             "voluptuous", Schema=lambda value: value, Required=lambda value: value,
-            Optional=lambda value: value, All=lambda *args: args,
+            Optional=lambda value, **kwargs: value, All=lambda *args: args,
             Coerce=lambda value: value, Range=lambda **kwargs: None, In=lambda value: value,
+            ExactSequence=lambda value: value, Length=lambda **kwargs: None,
         )
         dependencies = {
             "voluptuous": vol,
@@ -489,6 +492,12 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
                 ServiceValidationError=FakeServiceValidationError,
             ),
             "homeassistant.helpers.typing": module("homeassistant.helpers.typing", ConfigType=dict),
+            "homeassistant.components.frontend": module(
+                "homeassistant.components.frontend", add_extra_js_url=lambda hass, url: None,
+            ),
+            "homeassistant.components.http": module(
+                "homeassistant.components.http", StaticPathConfig=SimpleNamespace,
+            ),
         }
         sys.modules["homeassistant.core"].ServiceCall = object
         helpers = sys.modules["homeassistant.helpers"]
@@ -684,6 +693,115 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         api.async_play_animation.side_effect = self.api_module.R2D2Error("offline")
         with self.assertRaises(FakeHomeAssistantError):
             await handlers["play_animation"](SimpleNamespace(data={"animation_id": 3}))
+
+    def drive_frames(self, client):
+        """Decoded (device, command, payload) for every command written."""
+        protocol = self.protocol_module
+        frames = []
+        for uuid, data, _response in client.writes:
+            if uuid == self.api_module.API_CHAR_UUID:
+                packet = protocol.decode(data[1:-1])
+                frames.append((packet.device_id, packet.command_id, packet.data))
+        return frames
+
+    def make_route_hass(self):
+        loop = asyncio.get_running_loop()
+        self.api.hass = SimpleNamespace(
+            async_create_background_task=lambda target, name: loop.create_task(target),
+        )
+
+    async def test_drive_route_sends_stance_yaw_turns_and_stop(self):
+        self.make_route_hass()
+        const = self.const_module
+        route = importlib.import_module("_r2d2_tests.route")
+        steps = route.plan_route([(0, 0), (0, 50), (50, 50)], speed=255, full_speed_cm_s=100)
+        total = await self.api.async_drive_route(steps)
+        self.assertAlmostEqual(total, 1.0)
+        self.assertTrue(self.api.is_driving)
+        await self.api._drive_task
+        self.assertFalse(self.api.is_driving)
+
+        frames = self.drive_frames(self.clients[0])
+        drive = [f for f in frames if f[:2] == (const.DRIVE_DEVICE_ID, const.DRIVE_WITH_HEADING)]
+        self.assertIn(
+            (const.ANIMATRONIC_DEVICE_ID, const.ANIMATRONIC_PERFORM_LEG_ACTION, bytes([1])), frames,
+        )
+        self.assertIn((const.DRIVE_DEVICE_ID, const.DRIVE_RESET_YAW, b""), frames)
+        self.assertLess(
+            frames.index((const.DRIVE_DEVICE_ID, const.DRIVE_RESET_YAW, b"")),
+            frames.index(drive[0]),
+        )
+        payloads = [d[2] for d in drive]
+        self.assertEqual(payloads[0], bytes([255, 0, 0, 0]))  # heading 0 at full speed
+        self.assertIn(bytes([0, 0, 90, 0]), payloads)  # stop and turn to 90
+        self.assertIn(bytes([255, 0, 90, 0]), payloads)
+        self.assertEqual(payloads[-1], bytes([0, 0, 90, 0]))  # final stop keeps heading
+        # Only the first command of the route wakes the droid.
+        wakes = [f for f in frames if f[:2] == (const.POWER_DEVICE_ID, const.POWER_WAKE)]
+        self.assertEqual(len(wakes), 1)
+
+    async def test_stop_cancels_route_and_stops_motors(self):
+        self.make_route_hass()
+        const = self.const_module
+        gate = asyncio.Event()
+        real_sleep = _REAL_SLEEP
+
+        async def slow_sleep(delay):
+            if delay == self.api_module.DRIVE_REFRESH:
+                await gate.wait()
+            await real_sleep(0)
+
+        self.api_module.asyncio.sleep.side_effect = slow_sleep
+        route = importlib.import_module("_r2d2_tests.route")
+        steps = route.plan_route([(0, 0), (0, 100)], speed=100, full_speed_cm_s=100)
+        await self.api.async_drive_route(steps)
+        for _ in range(20):
+            await real_sleep(0)
+        self.assertTrue(self.api.is_driving)
+        await self.api.async_stop_driving()
+        self.assertFalse(self.api.is_driving)
+        drive = [
+            f[2] for f in self.drive_frames(self.clients[0])
+            if f[:2] == (const.DRIVE_DEVICE_ID, const.DRIVE_WITH_HEADING)
+        ]
+        self.assertEqual(drive[-1][0], 0)  # last command has speed 0
+
+    async def test_new_route_replaces_running_route(self):
+        self.make_route_hass()
+        route = importlib.import_module("_r2d2_tests.route")
+        steps = route.plan_route([(0, 0), (0, 100)], speed=100, full_speed_cm_s=100)
+        await self.api.async_drive_route(steps)
+        first = self.api._drive_task
+        await self.api.async_drive_route(steps)
+        self.assertTrue(first.cancelled() or first.done())
+        await self.api._drive_task
+
+    async def test_route_limits(self):
+        self.make_route_hass()
+        route = importlib.import_module("_r2d2_tests.route")
+        with self.assertRaises(ValueError):
+            await self.api.async_drive_route([])
+        too_long = route.plan_route([(0, 0), (0, 10000)], speed=1, full_speed_cm_s=100)
+        with self.assertRaises(ValueError):
+            await self.api.async_drive_route(too_long)
+        self.assertEqual(self.clients, [])
+
+    async def test_sleep_cancels_route(self):
+        self.make_route_hass()
+        route = importlib.import_module("_r2d2_tests.route")
+        steps = route.plan_route([(0, 0), (0, 100)], speed=100, full_speed_cm_s=100)
+        await self.api.async_drive_route(steps)
+        await self.api.async_sleep()
+        self.assertFalse(self.api.is_driving)
+        self.assertTrue(self.api.is_asleep)
+
+    async def test_stop_when_idle_sends_zero_speed(self):
+        await self.api.async_stop_driving()
+        const = self.const_module
+        frames = self.drive_frames(self.clients[0])
+        self.assertEqual(
+            frames, [(const.DRIVE_DEVICE_ID, const.DRIVE_WITH_HEADING, bytes([0, 0, 0, 0]))],
+        )
 
 
 if __name__ == "__main__":

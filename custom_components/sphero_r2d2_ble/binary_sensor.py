@@ -20,7 +20,7 @@ async def async_setup_entry(
     runtime: RuntimeData = entry.runtime_data
     async_add_entities([
         R2D2ConnectedBinarySensor(runtime), R2D2AsleepBinarySensor(runtime),
-        R2D2NearbyBinarySensor(runtime),
+        R2D2NearbyBinarySensor(runtime), R2D2DrivingBinarySensor(runtime),
     ])
 
 
@@ -73,3 +73,16 @@ class R2D2AsleepBinarySensor(R2D2Entity, BinarySensorEntity):
     @property
     def extra_state_attributes(self):
         return {"state_source": self.coordinator.data.get("sleep_state_source")}
+
+
+class R2D2DrivingBinarySensor(R2D2Entity, BinarySensorEntity):
+    """On while a drive or route command is running."""
+
+    _attr_device_class = BinarySensorDeviceClass.MOVING
+
+    def __init__(self, runtime_data: RuntimeData) -> None:
+        super().__init__(runtime_data, "driving")
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.data.get("driving"))

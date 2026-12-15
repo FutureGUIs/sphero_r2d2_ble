@@ -40,3 +40,83 @@ set_stance:
       selector:
         device:
           integration: sphero_r2d2_ble
+drive:
+  fields:
+    heading:
+      required: true
+      example: 90
+      selector:
+        number:
+          min: 0
+          max: 359
+          unit_of_measurement: "°"
+    speed:
+      required: false
+      default: 80
+      selector:
+        number:
+          min: 1
+          max: 255
+    duration:
+      required: true
+      example: 2
+      selector:
+        number:
+          min: 0.1
+          max: 10
+          step: 0.1
+          unit_of_measurement: s
+    entity_id:
+      required: false
+      selector:
+        entity:
+          integration: sphero_r2d2_ble
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: sphero_r2d2_ble
+drive_path:
+  fields:
+    points:
+      required: true
+      example: "[[0, 0], [0, 50], [50, 50], [50, 0], [0, 0]]"
+      selector:
+        object:
+    speed:
+      required: false
+      default: 80
+      selector:
+        number:
+          min: 1
+          max: 255
+    full_speed_cm_s:
+      required: false
+      default: 100
+      selector:
+        number:
+          min: 5
+          max: 1000
+          unit_of_measurement: cm/s
+    entity_id:
+      required: false
+      selector:
+        entity:
+          integration: sphero_r2d2_ble
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: sphero_r2d2_ble
+stop:
+  fields:
+    entity_id:
+      required: false
+      selector:
+        entity:
+          integration: sphero_r2d2_ble
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: sphero_r2d2_ble

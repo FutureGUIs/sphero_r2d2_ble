@@ -23,6 +23,7 @@ from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 
 from . import protocol
+from .route import DriveStep
 from .const import (
     ANIMATION_ID_MAX,
     ANIMATION_ID_MIN,
@@ -35,6 +36,12 @@ from .const import (
     API_CHAR_UUID,
     BATTERY_LEVEL_CHAR_UUID,
     DFU_CHAR_UUID,
+    DRIVE_DEVICE_ID,
+    DRIVE_FLAG_FORWARD,
+    DRIVE_RESET_YAW,
+    DRIVE_WITH_HEADING,
+    MAX_DRIVE_SECONDS,
+    MAX_ROUTE_SECONDS,
     HEAD_POSITION_MAX,
     HEAD_POSITION_MIN,
     IO_DEVICE_ID,
@@ -53,6 +60,7 @@ from .const import (
     R2_LED_LOGIC_DISPLAYS,
     STANCE_STOP,
     STANCE_TO_VALUE,
+    STANCE_TRIPOD,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -62,6 +70,11 @@ GATT_TIMEOUT = 15
 SETTLE_DELAY = 0.3
 RETRY_DELAY_MIN = 60.0
 RETRY_DELAY_MAX = 300.0
+
+# Route driving timings (seconds).
+DRIVE_REFRESH = 0.5  # Re-send the drive command this often while moving.
+TURN_DELAY = 0.8  # Time allowed to turn in place before moving off.
+STANCE_DELAY = 1.5  # Time for the legs to reach the tripod stance.
 
 _WAKE = (POWER_DEVICE_ID, POWER_WAKE)
 _SLEEP = (POWER_DEVICE_ID, POWER_SLEEP)
@@ -101,6 +114,7 @@ class R2D2Api:
         self._sequence = protocol.SequenceCounter()
         self._decoders: dict[str, protocol.StreamDecoder] = {}
         self._state_callback: Callable[[], None] | None = None
+        self._drive_task: asyncio.Task[None] | None = None
 
         self._retry_delay = RETRY_DELAY_MIN
         self._next_retry = 0.0
@@ -185,6 +199,7 @@ class R2D2Api:
             "logic_displays": self._logic_displays,
             "holo_projector": self._holo_projector,
             "head_position": self._head_position,
+            "driving": self.is_driving,
         }
 
     # ------------------------------------------------------------- transport
@@ -195,6 +210,7 @@ class R2D2Api:
 
     async def async_shutdown(self) -> None:
         """Stop all future I/O and drop the connection (config entry unload)."""
+        await self._cancel_drive()
         self._stopped = True
         self._state_callback = None
         await self.async_disconnect()
@@ -351,11 +367,12 @@ class R2D2Api:
         payload: bytes = b"",
         *,
         wake_delay: float = 0.0,
+        wake: bool = True,
     ) -> None:
         """Send one command, waking the droid first unless it is a power command."""
         async with self._lock:
             try:
-                if (device, command) not in (_WAKE, _SLEEP):
+                if wake and (device, command) not in (_WAKE, _SLEEP):
                     await self._write_packet_locked(*_WAKE, b"")
                     self._mark_awake()
                     if wake_delay:
@@ -378,6 +395,7 @@ class R2D2Api:
         self._notify_state()
 
     async def async_sleep(self) -> None:
+        await self._cancel_drive()
         async with self._lock:
             try:
                 # The droid may drop the link as soon as it sleeps.
@@ -451,6 +469,122 @@ class R2D2Api:
             IO_SET_ALL_LEDS_WITH_16_BIT_MASK,
             mask.to_bytes(2, "big") + values,
         )
+
+    # ---------------------------------------------------------------- driving
+
+    @property
+    def is_driving(self) -> bool:
+        return self._drive_task is not None and not self._drive_task.done()
+
+    async def _send_drive(self, heading: int, speed: int, *, wake: bool = False) -> None:
+        await self.async_send_command(
+            DRIVE_DEVICE_ID,
+            DRIVE_WITH_HEADING,
+            bytes((_clamp_byte(speed),)) + (int(heading) % 360).to_bytes(2, "big")
+            + bytes((DRIVE_FLAG_FORWARD,)),
+            wake=wake,
+        )
+
+    async def _prepare_to_drive(self) -> None:
+        """Wake the droid, put it on three legs and make its current facing heading 0."""
+        await self.async_send_command(
+            ANIMATRONIC_DEVICE_ID,
+            ANIMATRONIC_PERFORM_LEG_ACTION,
+            bytes((STANCE_TO_VALUE[STANCE_TRIPOD],)),
+        )
+        if self._stance != STANCE_TRIPOD:
+            self._stance = STANCE_TRIPOD
+            await asyncio.sleep(STANCE_DELAY)
+        await self.async_send_command(DRIVE_DEVICE_ID, DRIVE_RESET_YAW, wake=False)
+
+    async def _hold_heading(self, heading: int, speed: int, duration: float) -> None:
+        """Keep driving at ``heading`` for ``duration`` seconds."""
+        remaining = duration
+        while remaining > 0:
+            await self._send_drive(heading, speed)
+            pause = min(DRIVE_REFRESH, remaining)
+            await asyncio.sleep(pause)
+            remaining -= pause
+
+    async def _run_steps(self, steps: list[DriveStep]) -> None:
+        heading = 0
+        try:
+            await self._prepare_to_drive()
+            for step in steps:
+                if step.turn_first:
+                    await self._send_drive(step.heading, 0)
+                    await asyncio.sleep(TURN_DELAY)
+                heading = step.heading
+                await self._hold_heading(step.heading, step.speed, step.duration)
+        finally:
+            try:
+                await self._send_drive(heading, 0)
+            except R2D2Error:
+                _LOGGER.debug("%s: stop after route failed", self.address, exc_info=True)
+
+    async def _start_drive(self, steps: list[DriveStep], description: str) -> None:
+        await self._cancel_drive()
+        if self._stopped:
+            raise R2D2Error("R2-D2 integration is unloading")
+        task = self.hass.async_create_background_task(
+            self._run_steps(steps), f"sphero_r2d2_ble {description} {self.address}"
+        )
+        self._drive_task = task
+
+        def _done(finished: asyncio.Task[None]) -> None:
+            if self._drive_task is finished:
+                self._drive_task = None
+            if not finished.cancelled() and (err := finished.exception()) is not None:
+                _LOGGER.warning("%s: %s failed: %s", self.address, description, err)
+                self._last_error = str(err) or type(err).__name__
+            self._notify_state()
+
+        task.add_done_callback(_done)
+        self._notify_state()
+
+    async def _cancel_drive(self) -> None:
+        task, self._drive_task = self._drive_task, None
+        if task is None or task.done():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001 - already logged by the done callback
+            pass
+
+    async def async_drive_route(self, steps: list[DriveStep]) -> float:
+        """Start following ``steps`` in the background; return the planned seconds."""
+        total = sum(step.duration for step in steps)
+        if not steps:
+            raise ValueError("The route has no legs long enough to drive")
+        if total > MAX_ROUTE_SECONDS:
+            raise ValueError(
+                f"The route would take {total:.0f} s; the limit is {MAX_ROUTE_SECONDS:.0f} s"
+            )
+        await self._start_drive(steps, "route")
+        return total
+
+    async def async_drive(self, heading: int, speed: int, duration: float) -> None:
+        """Drive toward ``heading`` (relative to the droid's facing) for a time."""
+        if not 0 < duration <= MAX_DRIVE_SECONDS:
+            raise ValueError(f"duration must be between 0 and {MAX_DRIVE_SECONDS:.0f} s")
+        step = DriveStep(
+            heading=int(heading) % 360,
+            speed=_clamp_byte(speed),
+            duration=float(duration),
+            distance_cm=0.0,
+            turn_first=int(heading) % 360 != 0,
+        )
+        await self._start_drive([step], "drive")
+
+    async def async_stop_driving(self) -> None:
+        """Cancel any route and stop the motors."""
+        was_driving = self.is_driving
+        await self._cancel_drive()
+        if not was_driving:
+            await self._send_drive(0, 0)
 
     # ---------------------------------------------------------------- polling
 

@@ -19,7 +19,9 @@
   ],
   "config_flow": true,
   "dependencies": [
-    "bluetooth_adapters"
+    "bluetooth_adapters",
+    "frontend",
+    "http"
   ],
   "documentation": "https://github.com/FutureGUIs/sphero_r2d2_ble",
   "integration_type": "device",
@@ -31,5 +33,5 @@
   "requirements": [
     "bleak-retry-connector>=3.9.0"
   ],
-  "version": "0.4.0"
+  "version": "0.5.0"
 }

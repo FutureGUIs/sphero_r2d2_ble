@@ -22,6 +22,9 @@ library. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Stance select entity (`Stop` / `Bipod` / `Tripod` / `Waddle`)
 - `sphero_r2d2_ble.play_animation` service
 - `sphero_r2d2_ble.set_stance` service
+- Driving: `drive`, `drive_path` and `stop` services, a Stop Driving button
+  and a Driving sensor
+- A route card for drawing a path on a dashboard for R2-D2 to drive
 
 ## Install
 
@@ -60,6 +63,57 @@ Manual:
 - Animation names follow the spherov2.py R2-D2 animation list. The
   `play_animation` service accepts any ID from 0 to 55.
 - The toy must be reachable by a Home Assistant Bluetooth adapter or ESPHome Bluetooth proxy.
+
+## Driving and the route card
+
+R2-D2 drives on three legs, so the integration switches to the tripod stance
+first. It then treats the way the droid is facing as heading 0: 90 is right,
+180 is back, 270 is left.
+
+### Route card
+
+The card ships with the integration and loads automatically, so there is no
+separate resource to add. Edit a dashboard, add a card, and pick
+**Sphero R2-D2 route** (or add it in YAML):
+
+```yaml
+type: custom:sphero-r2d2-route-card
+entity: select.r2_d2_stance   # optional: any entity of the droid
+area_cm: 200                  # width of the drawing area
+grid_cm: 25                   # grid spacing
+speed: 80                     # default speed, 1-255
+full_speed_cm_s: 100          # calibration, see below
+```
+
+Put the droid on the floor and draw from it on the card. The arrow shows the
+way it faces. Each new stroke continues from the end of the last one. Use
+**Undo** and **Clear** to edit, then **Drive**. **Stop** halts it at any time.
+If your browser was open before you installed or updated the integration,
+reload the page once.
+
+### Calibration
+
+The droid has no position feedback in this version, so routes are driven
+open loop: each leg's time is its length divided by an estimated speed. The
+estimate assumes the droid goes `full_speed_cm_s` centimetres per second at
+speed 255 and scales linearly. To calibrate on your floor, run
+`sphero_r2d2_ble.drive` with `heading: 0`, `speed: 255` and `duration: 2`,
+measure how far it went in cm, and set `full_speed_cm_s` to half that. Expect
+some drift on longer routes, more on carpet.
+
+### Services
+
+- `sphero_r2d2_ble.drive`: `heading` (0-359), `speed` (1-255, default 80),
+  `duration` (up to 10 s).
+- `sphero_r2d2_ble.drive_path`: `points` as `[[x, y], ...]` in cm, starting
+  at `[0, 0]` (the droid). `+y` is the way it faces and `+x` is to its right.
+  Optional `speed` and `full_speed_cm_s`. Up to 200 points and 120 seconds.
+  The service returns as soon as the route starts. Watch the Driving sensor
+  to know when it finishes.
+- `sphero_r2d2_ble.stop`: cancels any drive or route and stops the motors.
+
+A new drive or route replaces the one that is running. Sleep and unloading
+the integration also stop it.
 
 ## Connection status and sleep
 

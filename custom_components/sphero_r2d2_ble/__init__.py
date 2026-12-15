@@ -21,17 +21,31 @@ from .const import (
     ANIMATION_ID_MAX,
     ANIMATION_ID_MIN,
     ATTR_ANIMATION_ID,
+    ATTR_DURATION,
+    ATTR_FULL_SPEED_CM_S,
+    ATTR_HEADING,
+    ATTR_POINTS,
+    ATTR_SPEED,
     ATTR_STANCE,
     CONF_ADDRESS,
     CONF_NAME,
+    DEFAULT_DRIVE_SPEED,
+    DEFAULT_FULL_SPEED_CM_S,
     DOMAIN,
+    MAX_DRIVE_SECONDS,
+    MAX_ROUTE_POINTS,
     PLATFORMS,
+    SERVICE_DRIVE,
+    SERVICE_DRIVE_PATH,
     SERVICE_PLAY_ANIMATION,
     SERVICE_SET_STANCE,
+    SERVICE_STOP,
     STANCE_TO_VALUE,
 )
 from .coordinator import R2D2Coordinator
+from .frontend import async_register_card
 from .models import RuntimeData
+from .route import plan_route
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,6 +74,35 @@ SET_STANCE_SCHEMA = vol.Schema(
         **_TARGET_FIELDS,
     }
 )
+
+_SPEED = vol.All(vol.Coerce(int), vol.Range(min=1, max=255))
+
+DRIVE_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_HEADING): vol.All(vol.Coerce(int), vol.Range(min=0, max=359)),
+        vol.Optional(ATTR_SPEED, default=DEFAULT_DRIVE_SPEED): _SPEED,
+        vol.Required(ATTR_DURATION): vol.All(
+            vol.Coerce(float), vol.Range(min=0.1, max=MAX_DRIVE_SECONDS)
+        ),
+        **_TARGET_FIELDS,
+    }
+)
+
+DRIVE_PATH_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_POINTS): vol.All(
+            [vol.ExactSequence([vol.Coerce(float), vol.Coerce(float)])],
+            vol.Length(min=2, max=MAX_ROUTE_POINTS),
+        ),
+        vol.Optional(ATTR_SPEED, default=DEFAULT_DRIVE_SPEED): _SPEED,
+        vol.Optional(ATTR_FULL_SPEED_CM_S, default=DEFAULT_FULL_SPEED_CM_S): vol.All(
+            vol.Coerce(float), vol.Range(min=5, max=1000)
+        ),
+        **_TARGET_FIELDS,
+    }
+)
+
+STOP_SCHEMA = vol.Schema(_TARGET_FIELDS)
 
 type R2D2ConfigEntry = ConfigEntry[RuntimeData]
 
@@ -143,9 +186,49 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         runtime.coordinator.async_update_local_state(stance=stance)
         await runtime.coordinator.async_request_refresh()
 
+    async def handle_drive(call: ServiceCall) -> None:
+        runtime = _resolve_runtime(hass, call)
+        try:
+            await runtime.api.async_drive(
+                call.data[ATTR_HEADING], call.data[ATTR_SPEED], call.data[ATTR_DURATION]
+            )
+        except R2D2Error as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def handle_drive_path(call: ServiceCall) -> None:
+        runtime = _resolve_runtime(hass, call)
+        try:
+            steps = plan_route(
+                call.data[ATTR_POINTS],
+                speed=call.data[ATTR_SPEED],
+                full_speed_cm_s=call.data[ATTR_FULL_SPEED_CM_S],
+            )
+            await runtime.api.async_drive_route(steps)
+        except ValueError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="route_invalid",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        except R2D2Error as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def handle_stop(call: ServiceCall) -> None:
+        runtime = _resolve_runtime(hass, call)
+        try:
+            await runtime.api.async_stop_driving()
+        except R2D2Error as err:
+            raise HomeAssistantError(str(err)) from err
+
     hass.services.async_register(
         DOMAIN, SERVICE_PLAY_ANIMATION, handle_play_animation, schema=PLAY_ANIMATION_SCHEMA
     )
+    hass.services.async_register(DOMAIN, SERVICE_DRIVE, handle_drive, schema=DRIVE_SCHEMA)
+    hass.services.async_register(
+        DOMAIN, SERVICE_DRIVE_PATH, handle_drive_path, schema=DRIVE_PATH_SCHEMA
+    )
+    hass.services.async_register(DOMAIN, SERVICE_STOP, handle_stop, schema=STOP_SCHEMA)
+    await async_register_card(hass)
     hass.services.async_register(
         DOMAIN, SERVICE_SET_STANCE, handle_set_stance, schema=SET_STANCE_SCHEMA
     )
